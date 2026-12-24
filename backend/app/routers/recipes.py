@@ -12,8 +12,12 @@ from ..database import get_db
 from ..households import get_membership, household_aisles, log_activity
 from ..ai_draft import (
     DAILY_LIMIT_REACHED,
+    NO_RECIPE_VIDEO,
     NOT_CONFIGURED,
+    VIDEO_OFF,
     AiBusy,
+    VideoPart,
+    draft_from_video,
     backup_model_for,
     AiNotConfigured,
     DailyLimitReached,
@@ -28,7 +32,15 @@ from ..import_photo import ALLOWED_CONTENT_TYPES as PHOTO_TYPES
 from ..import_photo import UNTYPED_CONTENT_TYPES as UNTYPED_PHOTO_TYPES
 from ..import_photo import MAX_UPLOAD_BYTES, TOO_MANY, UNSUPPORTED, prepare_photo
 from ..import_url import ImportError_, fetch_html, parse_recipe_html
-from ..import_video import fetch_social, fetch_youtube, social_source_text, video_kind, youtube_source_text
+from ..import_video import (
+    MIN_CAPTION_CHARS,
+    fetch_social,
+    fetch_youtube,
+    recipe_links,
+    social_source_text,
+    video_kind,
+    youtube_source_text,
+)
 from ..ingredient_suggest import DEFAULT_LIMIT, MAX_LIMIT, exact_match, suggest_ingredients
 from ..ingredients import aisle_info, canonical_name
 from ..models import (
@@ -101,30 +113,62 @@ def list_my_recipes(
     return [to_summary(row, db, twist_count=counts.get(row.id, 0)) for row in rows]
 
 
-def _busy_response(err: AiBusy) -> JSONResponse:
+def _busy_response(err: AiBusy, stage: str = "text") -> JSONResponse:
     """503 for a busy try. `nextAttempt` (None when all tries are used) tells the app which try
-    to ask for after `retryAfter` seconds, so it can show "trying again" in between."""
+    to ask for after `retryAfter` seconds, so it can show "trying again" in between; `nextStage`
+    says whether that try reads the video's text or watches the video."""
     return JSONResponse(status_code=503, content={
         "detail": str(err),
         "nextAttempt": err.next_attempt,
         "retryAfter": err.retry_after,
         "nextIsBackup": err.next_is_backup,
         "nextProvider": err.next_provider,
+        "nextStage": stage,
     })
+
+
+def _first_recipe_page(links: list[str]) -> dict | None:
+    """The first link (from a caption or description) that is a recipe page with schema.org
+    data, read with the ordinary recipe-link import (same SSRF guard). None if none is."""
+    for link in links:
+        try:
+            final_url, html = fetch_html(link)
+            return parse_recipe_html(html, final_url)
+        except ImportError_:
+            continue
+    return None
+
+
+@router.get("/import-limits")
+def import_limits(db: Session = Depends(get_db), current_user: UserRow = Depends(get_current_user)):
+    """What the add-recipe page may send: pages per photo import, video size and length, and
+    whether videos can be watched at all (the admin's settings)."""
+    conf = import_settings(db)
+    return {
+        "maxPhotos": conf["maxPhotos"],
+        "maxVideoMb": conf["maxVideoMb"],
+        "maxVideoSeconds": conf["maxVideoSeconds"],
+        "watchVideos": bool(conf["watchModel"]) and ai_configured(),
+    }
 
 
 @router.post("/import-url")
 async def import_url(
     body: ImportUrlIn,
     attempt: int = Query(0, ge=0, le=20),
+    stage: str = Query("text", pattern="^(text|watch)$"),
     db: Session = Depends(get_db),
     current_user: UserRow = Depends(get_current_user),
 ):
     """Fetch a page server-side (SSRF-guarded, see app/import_url.py) and return a draft for
     the add-recipe form. Recipe sites: their schema.org Recipe JSON-LD. YouTube and social video
-    links (app/import_video.py): the video's text, turned into a draft by app/ai_draft.py.
-    Nothing is saved; the client prefills the form."""
+    links (app/import_video.py), in this order: a recipe page linked from the caption or
+    description (no AI), then the video's text (captions, description) with the admin's text
+    model, then for public YouTube videos Gemini watching the video (`stage=watch`, the admin's
+    watch model) when the text holds no recipe. Facebook, Instagram and TikTok videos are never
+    downloaded: only the caption their page shares is read. Nothing is saved."""
     url = body.url.strip()
+    language = current_user.language or "en"
     try:
         kind = video_kind(url)
         if kind is None:
@@ -132,25 +176,116 @@ async def import_url(
             return parse_recipe_html(html, final_url)
         if not ai_configured():
             raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+        conf = import_settings(db)
         if kind == "youtube":
-            info = await run_in_threadpool(fetch_youtube, url)
-            text = youtube_source_text(info)
+            info = await run_in_threadpool(fetch_youtube, url, language)
+            text, caption = youtube_source_text(info), info["description"]
             source = {"title": info["author"] or "YouTube", "author": info["author"], "url": info["url"], "adaptation": "Rewritten from a video"}
+            can_watch = bool(conf["watchModel"])
+            has_words = bool(info["transcript"]) or len(caption.strip()) >= MIN_CAPTION_CHARS
         else:
             info = await run_in_threadpool(fetch_social, url)
-            text = social_source_text(info)
+            text, caption = social_source_text(info), info["caption"]
             source = {"title": info["site"], "author": info["author"], "url": info["url"], "adaptation": "Rewritten from a video caption"}
-        conf = import_settings(db)
+            can_watch, has_words = False, True
+
+        if stage == "text" and attempt == 0:
+            page = await run_in_threadpool(_first_recipe_page, recipe_links(caption))
+            if page:
+                return page
+
+        use_daily_quota(current_user.id, conf["dailyLimit"], count=False)
+        if stage == "text" and not has_words and can_watch:
+            stage, attempt = "watch", 0  # nothing to read: watch the video straight away
+        draft = None
+        if stage == "text":
+            use_attempt_quota(current_user.id, conf["dailyLimit"])
+            try:
+                draft = await run_in_threadpool(
+                    draft_from_text, text, source, language, None,
+                    conf["videoModel"], conf["effort"], conf["fallbackModel"], attempt, backup_model_for(conf),
+                )
+            except AiBusy as err:
+                return _busy_response(err, "text")
+            except ImportError_ as err:
+                if str(err) != NO_RECIPE_VIDEO or not can_watch:
+                    raise
+                stage, attempt = "watch", 0  # the words hold no recipe: watch the steps instead
+        if draft is None:
+            if not can_watch:
+                raise ImportError_(VIDEO_OFF)
+            use_attempt_quota(current_user.id, conf["dailyLimit"])
+            try:
+                draft = await run_in_threadpool(
+                    draft_from_video, VideoPart(uri=info["url"]), source, language, None,
+                    conf["watchModel"], conf["effort"], conf["fallbackModel"], attempt,
+                )
+            except AiBusy as err:
+                return _busy_response(err, "watch")
+        use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
+        return draft
+    except AiNotConfigured:
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+    except DailyLimitReached:
+        raise HTTPException(status_code=429, detail=DAILY_LIMIT_REACHED)
+    except ImportError_ as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+# Video files Gemini reads (ai.google.dev video understanding), with the names phones use.
+VIDEO_TYPES = {
+    "video/mp4", "video/mpeg", "video/mpg", "video/quicktime", "video/mov", "video/webm",
+    "video/3gpp", "video/x-msvideo", "video/avi", "video/x-flv", "video/x-ms-wmv", "video/wmv",
+}
+_GEMINI_VIDEO_TYPE = {"video/quicktime": "video/mov", "video/x-msvideo": "video/avi", "video/x-ms-wmv": "video/wmv"}
+_VIDEO_EXTENSIONS = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".3gp": "video/3gpp", ".avi": "video/x-msvideo", ".mpeg": "video/mpeg", ".mpg": "video/mpg",
+}
+VIDEO_TOO_LARGE = "Video is too large"
+UNSUPPORTED_VIDEO = "Unsupported video format"
+
+
+@router.post("/import-video-file")
+async def import_video_file(
+    file: UploadFile = File(...),
+    attempt: int = Query(0, ge=0, le=20),
+    db: Session = Depends(get_db),
+    current_user: UserRow = Depends(get_current_user),
+):
+    """A cooking video from the phone (camera roll, screen recording, or shared to Mise) ->
+    one draft, watched by Gemini with the admin's watch model. Size capped by the admin's
+    maxVideoMb (the app also checks maxVideoSeconds before sending). Nothing is saved; a large
+    file is uploaded to Gemini only for the call and deleted after it."""
+    if not ai_configured():
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+    conf = import_settings(db)
+    if not conf["watchModel"]:
+        raise HTTPException(status_code=422, detail=VIDEO_OFF)
+    mime = (file.content_type or "").lower().split(";")[0].strip()
+    if mime in UNTYPED_PHOTO_TYPES:
+        name = (file.filename or "").lower()
+        mime = next((t for ext, t in _VIDEO_EXTENSIONS.items() if name.endswith(ext)), "")
+    if mime not in VIDEO_TYPES:
+        raise HTTPException(status_code=400, detail=UNSUPPORTED_VIDEO)
+    limit = conf["maxVideoMb"] * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status_code=413, detail=VIDEO_TOO_LARGE)
+    if not data:
+        raise HTTPException(status_code=400, detail=UNSUPPORTED_VIDEO)
+    try:
         use_daily_quota(current_user.id, conf["dailyLimit"], count=False)
         use_attempt_quota(current_user.id, conf["dailyLimit"])
         draft = await run_in_threadpool(
-            draft_from_text, text, source, current_user.language or "en", None,
-            conf["videoModel"], conf["effort"], conf["fallbackModel"], attempt, backup_model_for(conf),
+            draft_from_video, VideoPart(data=data, mime_type=_GEMINI_VIDEO_TYPE.get(mime, mime)),
+            {"title": "", "adaptation": "Rewritten from a video"}, current_user.language or "en", None,
+            conf["watchModel"], conf["effort"], conf["fallbackModel"], attempt,
         )
         use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
         return draft
     except AiBusy as err:
-        return _busy_response(err)
+        return _busy_response(err, "watch")
     except AiNotConfigured:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
     except DailyLimitReached:
@@ -188,7 +323,7 @@ async def import_photo(
         use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
         return draft
     except AiBusy as err:
-        return _busy_response(err)
+        return _busy_response(err, "text")
     except AiNotConfigured:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
     except DailyLimitReached:

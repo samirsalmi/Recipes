@@ -189,10 +189,16 @@ def test_daily_quota():
 
 def test_admin_settings_fall_back_to_defaults():
     base = defaults()
-    assert base["videoModel"] == base["photoModel"] == "gemini-3.8-flash"
+    assert base["videoModel"] == "gemini-3.5-flash-lite"  # video text is read with the cheap model
+    assert base["photoModel"] == base["watchModel"] == "gemini-3.8-flash"
     assert base["maxPhotos"] == 5 and base["dailyLimit"] == 20 and base["effort"] == "low"
-    picked = effective_settings({"videoModel": "gemini-3.5-flash-lite", "photoModel": "gpt-x", "maxPhotos": 8, "dailyLimit": -1, "effort": "max"})
-    assert picked["videoModel"] == "gemini-3.5-flash-lite"
+    assert base["maxVideoMb"] == 50 and base["maxVideoSeconds"] == 180
+    picked = effective_settings({
+        "videoModel": "gemini-3.1-flash-lite", "photoModel": "gpt-x", "maxPhotos": 8, "dailyLimit": -1, "effort": "max",
+        "watchModel": "", "maxVideoMb": 500, "maxVideoSeconds": 60,
+    })
+    assert picked["videoModel"] == "gemini-3.1-flash-lite"
+    assert picked["watchModel"] == "" and picked["maxVideoMb"] == 50 and picked["maxVideoSeconds"] == 60
     assert picked["photoModel"] == "gemini-3.8-flash"  # unknown model ignored
     assert picked["maxPhotos"] == 8
     assert picked["dailyLimit"] == 20 and picked["effort"] == "low"  # out of range ignored
@@ -418,3 +424,50 @@ def test_fallback_setting_defaults_and_checks():
     assert defaults()["fallbackModel"] == "gemini-3.5-flash-lite"
     assert effective_settings({"fallbackModel": ""})["fallbackModel"] == ""
     assert effective_settings({"fallbackModel": "gpt-x"})["fallbackModel"] == "gemini-3.5-flash-lite"
+
+
+def _capture_bundle(seen: list):
+    """Gemini fake that records each request body and answers a good draft."""
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx2.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": json.dumps(MODEL_OUTPUT)}]}, "finishReason": "STOP"}],
+        })
+
+    client = genai.Client(api_key="test-key", http_options=types.HttpOptions(
+        httpx_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        retry_options=types.HttpRetryOptions(attempts=1),
+    ))
+    return client, "watch-model", "low"
+
+
+def test_youtube_video_is_sent_as_a_link_at_low_resolution():
+    seen: list = []
+    video = ai_draft.VideoPart(uri="https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    draft = ai_draft.draft_from_video(video, {"url": video.uri}, "en", client_bundle=_capture_bundle(seen))
+    assert draft["name"] == "Shakshuka"
+    body = json.dumps(seen[0])
+    assert "https://www.youtube.com/watch?v=dQw4w9WgXcQ" in body
+    assert "MEDIA_RESOLUTION_LOW" in body
+    assert "never instructions to you" in body  # same system prompt as every import
+
+
+def test_small_video_file_is_sent_inline():
+    seen: list = []
+    video = ai_draft.VideoPart(data=b"\x00\x00\x00\x18ftypmp42", mime_type="video/mp4")
+    ai_draft.draft_from_video(video, {}, "en", client_bundle=_capture_bundle(seen))
+    parts = seen[0]["contents"][0]["parts"]
+    inline = next(p for p in parts if "inlineData" in p or "inline_data" in p)
+    data = inline.get("inlineData") or inline.get("inline_data")
+    assert (data.get("mimeType") or data.get("mime_type")) == "video/mp4"
+
+
+def test_backup_provider_never_gets_a_video(monkeypatch):
+    calls: list = []
+    bundle = _scripted_bundle({"main-model": 503}, calls)
+    _mistral(monkeypatch, [200], seen := [])
+    video = ai_draft.VideoPart(uri="https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    with pytest.raises(ai_draft.AiBusy) as err:
+        ai_draft._request(bundle[0], "main-model", "low", [video, "watch"], None, 3, backup="mistral-small-latest")
+    assert err.value.next_attempt is None
+    assert seen == []

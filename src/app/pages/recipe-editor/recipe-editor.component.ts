@@ -1,15 +1,16 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, effect, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Observable, Subject, debounceTime, distinctUntilChanged, of, switchMap } from 'rxjs';
 import { IconComponent } from '../../components';
 import { IngredientFieldComponent } from '../../components/ingredient-field/ingredient-field.component';
 import { TranslationKey } from '../../i18n/en';
 import { I18nService } from '../../i18n/i18n.service';
 import {
-  AISLES, Aisle, Budget, DietFlags, IngredientCheck, MEAL_TYPES, MealType, Recipe, RecipeCreateInput, RecipeDraft,
+  AISLES, Aisle, Budget, DietFlags, ImportLimits, IngredientCheck, MEAL_TYPES, MealType, Recipe, RecipeCreateInput, RecipeDraft,
 } from '../../models';
+import { findLink, takeSharedFile } from '../../utils/share-target';
 import { AuthService, RecipeService, StorageService, ToastService } from '../../services';
 import { parseIngredientText } from '../../utils/ingredient-parser';
 import { ingredientsToText, stepsToText, textToSteps } from '../../utils/recipe-text';
@@ -97,6 +98,22 @@ export interface AisleRow {
             </ol>
           }
         </div>
+
+        @if (limits()?.watchVideos) {
+          <div class="mt-4" data-qa="video-import">
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="btn-secondary cursor-pointer" [class.opacity-60]="importing()">
+                <app-icon name="video" [size]="18" /> {{ t('edit.videoRecord') }}
+                <input type="file" accept="video/*" capture="environment" class="sr-only" (change)="pickVideo($event)" [disabled]="importing()" data-qa="video-import-camera" />
+              </label>
+              <label class="btn-secondary cursor-pointer" [class.opacity-60]="importing()">
+                <app-icon name="folder" [size]="18" /> {{ t('edit.videoChoose') }}
+                <input type="file" accept="video/*" class="sr-only" (change)="pickVideo($event)" [disabled]="importing()" data-qa="video-import-input" />
+              </label>
+            </div>
+            <p class="mt-1 text-sm text-muted">{{ t('edit.videoHint', { seconds: limits()!.maxVideoSeconds, mb: limits()!.maxVideoMb }) }}</p>
+          </div>
+        }
       }
 
       @if (draftAvailable()) {
@@ -233,6 +250,7 @@ export class RecipeEditorComponent implements OnInit {
   private storage = inject(StorageService);
   private auth = inject(AuthService);
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
   private toast = inject(ToastService);
 
   /** Present on /recipes/:id/edit. */
@@ -327,6 +345,8 @@ export class RecipeEditorComponent implements OnInit {
   ngOnInit(): void {
     const id = this.id();
     if (!id) {
+      this.storage.getImportLimits().subscribe({ next: l => this.limits.set(l), error: () => this.limits.set(null) });
+      this.takeShare();
       const draft = readDraft();
       if (draft?.name || draft?.ingredientsText) {
         this.draftAvailable.set(true);
@@ -420,9 +440,12 @@ export class RecipeEditorComponent implements OnInit {
   /** Runs an import try. When the server answers that Gemini was busy and names the next try
    *  (503 with `nextAttempt`), it says so on screen, waits `retryAfter` seconds and asks for
    *  that try; the last busy try ends with the error message. */
-  private runImport(call: (attempt: number) => Observable<RecipeDraft>, failKey: TranslationKey, onDone?: () => void, attempt = 0): void {
+  private runImport(
+    call: (attempt: number, stage: string) => Observable<RecipeDraft>, failKey: TranslationKey, onDone?: () => void,
+    attempt = 0, stage = 'text',
+  ): void {
     this.importing.set(true);
-    call(attempt).subscribe({
+    call(attempt, stage).subscribe({
       next: draft => {
         this.importing.set(false);
         this.importStatus.set('');
@@ -431,13 +454,14 @@ export class RecipeEditorComponent implements OnInit {
         this.toast.show(this.t('edit.imported'));
       },
       error: err => {
-        const busy = err?.status === 503 ? (err.error as { nextAttempt?: number | null; retryAfter?: number; nextIsBackup?: boolean; nextProvider?: string } | null) : null;
+        const busy = err?.status === 503 ? (err.error as { nextAttempt?: number | null; retryAfter?: number; nextIsBackup?: boolean; nextProvider?: string; nextStage?: string } | null) : null;
         const next = busy?.nextAttempt;
         if (typeof next === 'number') {
           const key = busy?.nextProvider === 'mistral' ? 'edit.retryOtherAi' : busy?.nextIsBackup ? 'edit.retryBackup' : 'edit.retrying';
           this.importStatus.set(this.t(key, { n: next + 1 }));
           const waitMs = Math.min(10, Math.max(0, Number(busy?.retryAfter) || 0)) * 1000;
-          this.retryTimer = setTimeout(() => this.runImport(call, failKey, onDone, next), waitMs);
+          const nextStage = busy?.nextStage === 'watch' ? 'watch' : 'text';
+          this.retryTimer = setTimeout(() => this.runImport(call, failKey, onDone, next, nextStage), waitMs);
           return;
         }
         this.importing.set(false);
@@ -455,7 +479,69 @@ export class RecipeEditorComponent implements OnInit {
   importUrl(): void {
     const url = this.importLink.trim();
     if (!url || this.importing()) return;
-    this.runImport(attempt => this.recipes.importFromUrl(url, attempt), 'err.importFailed');
+    this.runImport((attempt, stage) => this.recipes.importFromUrl(url, attempt, stage), 'err.importFailed');
+  }
+
+  /** What the server lets this page send (pages, video size and length, whether videos can be watched). */
+  readonly limits = signal<ImportLimits | null>(null);
+
+  pickVideo(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) void this.importVideo(file);
+  }
+
+  /** Checks the video's size and length against the admin's limits, then has it watched. */
+  async importVideo(file: File): Promise<void> {
+    if (this.importing()) return;
+    const limits = this.limits();
+    if (limits && !limits.watchVideos) {
+      this.toast.show(this.t('err.videoOff'), 'error');
+      return;
+    }
+    const maxMb = limits?.maxVideoMb ?? 50;
+    const maxSeconds = limits?.maxVideoSeconds ?? 180;
+    if (file.size > maxMb * 1024 * 1024) {
+      this.toast.show(this.t('edit.videoTooBig', { mb: maxMb }), 'error');
+      return;
+    }
+    const seconds = await videoSeconds(file);
+    if (seconds !== null && seconds > maxSeconds + 1) {
+      this.toast.show(this.t('edit.videoTooLong', { seconds: maxSeconds }), 'error');
+      return;
+    }
+    this.importStatus.set(this.t('edit.videoWatching'));
+    this.runImport(attempt => this.recipes.importFromVideo(file, attempt), 'err.videoImportFailed');
+  }
+
+  /** A link or file shared to Mise from another app (Web Share Target, see public/sw.js):
+   *  the link goes to the link import; a video is watched; a photo becomes a page to import. */
+  private takeShare(): void {
+    const params = this.route.snapshot.queryParamMap;
+    if (params.get('shared') !== '1') return;
+    const link = findLink(params.get('url'), params.get('text'), params.get('title'));
+    const hasFile = params.get('file') === '1';
+    this.router.navigate([], { queryParams: {}, replaceUrl: true }); // a reload doesn't import twice
+    if (hasFile) {
+      void takeSharedFile().then(file => {
+        if (!file) return this.toast.show(this.t('edit.shareMissing'), 'error');
+        if (file.type.startsWith('video/')) return void this.importVideo(file);
+        if (!file.type || file.type.startsWith('image/')) {
+          this.photoPages.set([{ file, url: URL.createObjectURL(file) }]);
+          this.importPhotos();
+          return;
+        }
+        this.toast.show(this.t('edit.shareMissing'), 'error');
+      });
+      return;
+    }
+    if (link) {
+      this.importLink = link;
+      this.importUrl();
+    } else {
+      this.toast.show(this.t('edit.shareNoLink'), 'error');
+    }
   }
 
   save(): void {
@@ -600,6 +686,29 @@ export class RecipeEditorComponent implements OnInit {
 const DRAFT_KEY = 'mise_recipe_draft';
 /** Client-side cap on pages per photo import; the server enforces the admin's own limit. */
 const MAX_PHOTO_PAGES = 10;
+
+/** The video's length in seconds, read from its metadata in the browser; null if unknown. */
+function videoSeconds(file: File): Promise<number | null> {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    const done = (value: number | null) => {
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), 5000);
+    video.preload = 'metadata';
+    video.onloadedmetadata = () => {
+      clearTimeout(timer);
+      done(Number.isFinite(video.duration) ? video.duration : null);
+    };
+    video.onerror = () => {
+      clearTimeout(timer);
+      done(null);
+    };
+    video.src = url;
+  });
+}
 
 interface EditorDraft {
   name?: string;

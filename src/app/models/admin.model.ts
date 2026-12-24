@@ -3,7 +3,12 @@
 export type AiEffort = 'low' | 'medium' | 'high';
 
 export interface AiImportSettings {
+  /** Reads a video link's text (captions, description). */
   videoModel: string;
+  /** Watches the video itself (YouTube without a usable transcript, uploaded files); '' = never. */
+  watchModel: string;
+  maxVideoMb: number;
+  maxVideoSeconds: number;
   photoModel: string;
   /** Model tried when the chosen one stays busy; '' = none. */
   fallbackModel: string;
@@ -37,4 +42,12 @@ export interface AiSettingsResponse {
   backupModelOptions: AiBackupModelOption[];
   /** MISTRAL_API_KEY is set on the server (the backup is skipped without it). */
   backupKeyConfigured: boolean;
+}
+
+/** GET /recipes/import-limits: what the add-recipe page may send. */
+export interface ImportLimits {
+  maxPhotos: number;
+  maxVideoMb: number;
+  maxVideoSeconds: number;
+  watchVideos: boolean;
 }

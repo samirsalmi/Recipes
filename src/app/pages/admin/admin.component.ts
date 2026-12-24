@@ -34,6 +34,14 @@ import { StorageService, ToastService } from '../../services';
             </select>
           </div>
           <div>
+            <label class="label" for="a-watch">{{ t('admin.watchModel') }}</label>
+            <select id="a-watch" name="watchModel" class="select" [(ngModel)]="f.watchModel">
+              <option value="">{{ t('admin.watchOff') }}</option>
+              @for (m of options(); track m.id) { <option [value]="m.id">{{ optionLabel(m) }}</option> }
+            </select>
+            <p class="mt-1 text-sm text-muted">{{ t('admin.watchHint') }}</p>
+          </div>
+          <div>
             <label class="label" for="a-photo">{{ t('admin.photoModel') }}</label>
             <select id="a-photo" name="photoModel" class="select" [(ngModel)]="f.photoModel">
               @for (m of options(); track m.id) { <option [value]="m.id">{{ optionLabel(m) }}</option> }
@@ -73,6 +81,16 @@ import { StorageService, ToastService } from '../../services';
             </div>
           </div>
           <p class="text-sm text-muted">{{ t('admin.dailyLimitHint') }}</p>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="label" for="a-video-mb">{{ t('admin.maxVideoMb') }}</label>
+              <input id="a-video-mb" name="maxVideoMb" type="number" min="1" max="200" class="input" [(ngModel)]="f.maxVideoMb" />
+            </div>
+            <div>
+              <label class="label" for="a-video-sec">{{ t('admin.maxVideoSeconds') }}</label>
+              <input id="a-video-sec" name="maxVideoSeconds" type="number" min="10" max="900" class="input" [(ngModel)]="f.maxVideoSeconds" />
+            </div>
+          </div>
           <div class="flex flex-wrap gap-2">
             <button type="submit" class="btn-primary" [disabled]="saving()">{{ saving() ? t('admin.saving') : t('common.save') }}</button>
             <button type="button" class="btn-ghost" (click)="resetToDefaults()">{{ t('admin.useDefaults') }}</button>
@@ -131,7 +149,10 @@ export class AdminComponent implements OnInit {
     const f = this.form();
     if (!f || this.saving()) return;
     this.saving.set(true);
-    this.storage.updateAiSettings({ ...f, maxPhotos: Number(f.maxPhotos), dailyLimit: Number(f.dailyLimit) }).subscribe({
+    this.storage.updateAiSettings({
+      ...f, maxPhotos: Number(f.maxPhotos), dailyLimit: Number(f.dailyLimit),
+      maxVideoMb: Number(f.maxVideoMb), maxVideoSeconds: Number(f.maxVideoSeconds),
+    }).subscribe({
       next: res => {
         this.saving.set(false);
         this.form.set({ ...res.settings });

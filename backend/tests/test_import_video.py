@@ -124,3 +124,48 @@ def test_source_texts():
     assert "Video title: Soup" in yt and "Transcript" in yt and "Video description" not in yt
     social = social_source_text({"title": "", "author": "Sam", "caption": "recipe text"})
     assert social == "Posted by: Sam\n\nCaption:\nrecipe text"
+
+
+def test_recipe_links_skip_shops_and_social_sites():
+    from app.import_video import recipe_links
+
+    text = (
+        "Full recipe: https://www.bbcgoodfood.com/recipes/lemon-tart. Gear https://amzn.to/x, "
+        "https://linktr.ee/me (https://myblog.com/tart) https://www.instagram.com/me https://a.com/1 https://b.com/2"
+    )
+    assert recipe_links(text) == ["https://www.bbcgoodfood.com/recipes/lemon-tart", "https://myblog.com/tart", "https://a.com/1"]
+    assert recipe_links("") == []
+
+
+def test_transcript_library_failure_falls_back_to_empty(monkeypatch):
+    import youtube_transcript_api
+
+    from app import import_video
+
+    class Blocked:
+        def fetch(self, *a, **k):
+            raise youtube_transcript_api.RequestBlocked("dQw4w9WgXcQ")
+
+        def list(self, *a, **k):
+            raise youtube_transcript_api.RequestBlocked("dQw4w9WgXcQ")
+
+    monkeypatch.setattr(youtube_transcript_api, "YouTubeTranscriptApi", Blocked)
+    assert import_video.fetch_transcript_text("dQw4w9WgXcQ") == ""
+
+
+def test_transcript_library_text_is_joined(monkeypatch):
+    import youtube_transcript_api
+
+    from app import import_video
+
+    class Snippet:
+        def __init__(self, text):
+            self.text = text
+
+    class Api:
+        def fetch(self, video_id, languages):
+            assert languages[0] == "fr"
+            return [Snippet("Bonjour,"), Snippet("  on prépare  "), Snippet("une tarte.")]
+
+    monkeypatch.setattr(youtube_transcript_api, "YouTubeTranscriptApi", Api)
+    assert import_video.fetch_transcript_text("dQw4w9WgXcQ", "fr") == "Bonjour, on prépare une tarte."
