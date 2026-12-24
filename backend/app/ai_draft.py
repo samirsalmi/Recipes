@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 NOT_CONFIGURED = "Video and photo import isn't set up yet"
 AI_FAILED = "Couldn't make a recipe draft right now"
+AI_BUSY = "Gemini is busy, try again in a minute"
 NO_RECIPE_VIDEO = "No recipe found in that video"
 NO_RECIPE_PHOTO = "No recipe found in that photo"
 DAILY_LIMIT_REACHED = "Daily import limit reached"
@@ -34,6 +35,13 @@ DAILY_LIMIT_REACHED = "Daily import limit reached"
 MAX_SOURCE_CHARS = 60_000
 MAX_TOKENS = 16_000
 TIMEOUT_MS = 120_000
+# Busy answers (429, 5xx such as 503 "overloaded") are tried again: ATTEMPTS_PER_MODEL tries of
+# the chosen model, then as many of the backup model. Each try is its own request (the app
+# shows "trying again" in between) and waits RETRY_PAUSES[i] seconds before try i + 1 of a model.
+ATTEMPTS_PER_MODEL = 3
+RETRY_PAUSES = (1.0, 3.0)
+SWITCH_PAUSE = 1.0
+DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner", "dessert", "snack", "side", "drink"]
 LANGUAGES = {"en": "English", "fr": "French", "ar": "Arabic"}
@@ -63,9 +71,10 @@ _usage: dict[tuple[int | str, date], int] = {}
 _usage_lock = threading.Lock()
 
 
-def use_daily_quota(user_id: int | str, limit: int, today: date | None = None) -> None:
+def use_daily_quota(user_id: int | str, limit: int, today: date | None = None, count: bool = True) -> None:
     """Count one AI import for this account, or raise DailyLimitReached (limit 0 = no limit).
-    Kept in memory: it resets when the API restarts and each worker process counts on its own."""
+    With count=False it only checks. Kept in memory: it resets when the API restarts and each
+    worker process counts on its own."""
     if limit <= 0:
         return
     day = today or date.today()
@@ -75,7 +84,16 @@ def use_daily_quota(user_id: int | str, limit: int, today: date | None = None) -
         used = _usage.get((user_id, day), 0)
         if used >= limit:
             raise DailyLimitReached()
-        _usage[(user_id, day)] = used + 1
+        if count:
+            _usage[(user_id, day)] = used + 1
+
+
+def use_attempt_quota(user_id: int | str, daily_limit: int, today: date | None = None) -> None:
+    """Every AI call counts here, retries included, so busy retries can't be used to call the
+    API without end: up to a full set of tries for each allowed import."""
+    if daily_limit <= 0:
+        return
+    use_daily_quota(f"attempts:{user_id}", (daily_limit + 1) * ATTEMPTS_PER_MODEL * 2, today)
 
 
 _nullable_int = {"type": ["integer", "null"]}
@@ -183,6 +201,8 @@ def defaults() -> dict:
     return {
         "videoModel": default_model(),
         "photoModel": default_model(),
+        # "" = no fallback model
+        "fallbackModel": DEFAULT_FALLBACK_MODEL if DEFAULT_FALLBACK_MODEL != default_model() else "",
         "effort": settings.ai_effort if settings.ai_effort in EFFORTS else "low",
         "maxPhotos": MAX_PHOTOS,
         "dailyLimit": max(0, settings.ai_daily_limit),
@@ -197,6 +217,8 @@ def effective_settings(stored: dict | None) -> dict:
     for kind in ("videoModel", "photoModel"):
         if stored.get(kind) in MODEL_IDS:
             out[kind] = stored[kind]
+    if stored.get("fallbackModel") in MODEL_IDS or stored.get("fallbackModel") == "":
+        out["fallbackModel"] = stored["fallbackModel"]
     if stored.get("effort") in EFFORTS:
         out["effort"] = stored["effort"]
     if isinstance(stored.get("maxPhotos"), int) and 1 <= stored["maxPhotos"] <= MAX_PHOTOS_CEILING:
@@ -227,11 +249,66 @@ def _client(model: str | None = None, effort: str | None = None):
     return client, model or default_model(), effort or defaults()["effort"]
 
 
-def _request(client: Any, model: str, effort: str, parts: list) -> dict:
-    """One structured-output call. `parts` holds text (str) and JPEG images (bytes), in order.
-    Returns the parsed JSON or raises ImportError_."""
-    from google.genai import errors, types
+class _Busy(Exception):
+    """Gemini answered 429 or 5xx (for example 503 "model overloaded"): worth trying again."""
 
+
+class AiBusy(ImportError_):
+    """This try was busy. `next_attempt` is the try to ask for next (None: all tries used),
+    after `retry_after` seconds; `next_is_backup` says whether it uses the backup model."""
+
+    def __init__(self, next_attempt: int | None = None, retry_after: float = 0.0, next_is_backup: bool = False):
+        super().__init__(AI_BUSY)
+        self.next_attempt = next_attempt
+        self.retry_after = retry_after
+        self.next_is_backup = next_is_backup
+
+
+def attempt_plan(model: str, fallback: str | None) -> list[str]:
+    """The model for each try, in order: the chosen model, then the backup model if any."""
+    plan = [model] * ATTEMPTS_PER_MODEL
+    if fallback and fallback != model:
+        plan += [fallback] * ATTEMPTS_PER_MODEL
+    return plan
+
+
+def _busy_after(attempt: int, plan: list[str]) -> AiBusy:
+    nxt = attempt + 1
+    if nxt >= len(plan):
+        return AiBusy()
+    switching = plan[nxt] != plan[attempt]
+    pause = SWITCH_PAUSE if switching else RETRY_PAUSES[min(nxt % ATTEMPTS_PER_MODEL, len(RETRY_PAUSES)) - 1]
+    return AiBusy(next_attempt=nxt, retry_after=pause, next_is_backup=plan[nxt] != plan[0])
+
+
+def _call_once(client: Any, model: str, contents: list, config: Any) -> Any:
+    from google.genai import errors
+
+    try:
+        return client.models.generate_content(model=model, contents=contents, config=config)
+    except errors.APIError as err:
+        code = getattr(err, "code", None)
+        if code == 429 or (isinstance(code, int) and code >= 500):
+            log.warning("AI import: Gemini busy (%s) on %s", code, model)
+            raise _Busy() from err
+        # 400 bad request, 401/403 key rejected, 404 unknown model
+        log.error("AI import: Gemini refused the request (%s) on %s", code, model)
+        raise ImportError_(AI_FAILED)
+    except Exception as err:  # network failures and timeouts from the HTTP layer
+        log.warning("AI import: could not reach Gemini (%s)", type(err).__name__)
+        raise _Busy() from err
+
+
+def _request(client: Any, model: str, effort: str, parts: list, fallback: str | None = None, attempt: int = 0) -> dict:
+    """One try of a structured-output answer. `parts` holds text (str) and JPEG images (bytes),
+    in order. `attempt` picks the model from `attempt_plan()`. Returns the parsed JSON; raises
+    AiBusy when this try was busy (with the next try to ask for) and ImportError_ otherwise."""
+    from google.genai import types
+
+    plan = attempt_plan(model, fallback)
+    if attempt >= len(plan):
+        raise AiBusy()
+    current = plan[attempt]
     contents = [
         types.Part.from_bytes(data=p, mime_type="image/jpeg") if isinstance(p, bytes) else types.Part.from_text(text=p)
         for p in parts
@@ -244,17 +321,11 @@ def _request(client: Any, model: str, effort: str, parts: list) -> dict:
         thinking_config=types.ThinkingConfig(thinking_level=(effort or "low").upper()),
     )
     try:
-        response = client.models.generate_content(model=model, contents=contents, config=config)
-    except errors.ClientError as err:
-        # 400 bad request, 401/403 key rejected, 404 unknown model, 429 quota
-        log.error("AI import: Gemini refused the request (%s)", getattr(err, "code", "?"))
-        raise ImportError_(AI_FAILED)
-    except errors.APIError as err:
-        log.warning("AI import: Gemini error %s", getattr(err, "code", "?"))
-        raise ImportError_(AI_FAILED)
-    except Exception:  # network failures from the HTTP layer
-        log.warning("AI import: could not reach Gemini", exc_info=True)
-        raise ImportError_(AI_FAILED)
+        response = _call_once(client, current, contents, config)
+    except _Busy:
+        raise _busy_after(attempt, plan)
+    if current != model:
+        log.info("AI import: answered by the backup model %s", current)
 
     candidates = response.candidates or []
     finish = candidates[0].finish_reason if candidates else None
@@ -380,18 +451,18 @@ def to_draft(data: dict, source: dict, no_recipe_message: str) -> dict:
 
 def draft_from_text(
     source_text: str, source: dict, language: str = "en", client_bundle: tuple | None = None,
-    model: str | None = None, effort: str | None = None,
+    model: str | None = None, effort: str | None = None, fallback: str | None = None, attempt: int = 0,
 ) -> dict:
     """A video's text (title, description, transcript or caption) -> recipe draft."""
     client, model, effort = client_bundle or _client(model, effort)
     text = source_text.strip()[:MAX_SOURCE_CHARS]
     parts: list = [f"{_language_line(language)}\n\n<source>\n{text}\n</source>"]
-    return to_draft(_request(client, model, effort, parts), source, NO_RECIPE_VIDEO)
+    return to_draft(_request(client, model, effort, parts, fallback, attempt), source, NO_RECIPE_VIDEO)
 
 
 def draft_from_images(
     images: list[bytes], language: str = "en", client_bundle: tuple | None = None,
-    model: str | None = None, effort: str | None = None,
+    model: str | None = None, effort: str | None = None, fallback: str | None = None, attempt: int = 0,
 ) -> dict:
     """JPEG photos of one recipe, in the order the user added them (a recipe can run over
     several pages) -> one combined recipe draft."""
@@ -402,4 +473,4 @@ def draft_from_images(
         if len(images) > 1 else "This photo shows one recipe."
     ) + f" {_language_line(language)}")
     source = {"title": "", "adaptation": "Rewritten from a photo"}
-    return to_draft(_request(client, model, effort, parts), source, NO_RECIPE_PHOTO)
+    return to_draft(_request(client, model, effort, parts, fallback, attempt), source, NO_RECIPE_PHOTO)

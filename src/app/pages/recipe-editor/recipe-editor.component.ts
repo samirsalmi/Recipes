@@ -2,9 +2,10 @@ import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, effec
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
-import { Subject, debounceTime, distinctUntilChanged, of, switchMap } from 'rxjs';
+import { Observable, Subject, debounceTime, distinctUntilChanged, of, switchMap } from 'rxjs';
 import { IconComponent } from '../../components';
 import { IngredientFieldComponent } from '../../components/ingredient-field/ingredient-field.component';
+import { TranslationKey } from '../../i18n/en';
 import { I18nService } from '../../i18n/i18n.service';
 import {
   AISLES, Aisle, Budget, DietFlags, IngredientCheck, MEAL_TYPES, MealType, Recipe, RecipeCreateInput, RecipeDraft,
@@ -61,6 +62,9 @@ export interface AisleRow {
           </button>
         </form>
         <p class="mt-1 text-sm text-muted">{{ t('edit.importHint') }}</p>
+        @if (importStatus()) {
+          <p class="mt-2 rounded-card bg-saffron/20 px-3 py-2 text-sm" role="status" aria-live="polite" data-qa="import-status">{{ importStatus() }}</p>
+        }
 
         <div class="mt-4" data-qa="photo-import">
           <div class="flex flex-wrap items-center gap-2">
@@ -402,17 +406,42 @@ export class RecipeEditorComponent implements OnInit {
   importPhotos(): void {
     const pages = this.photoPages();
     if (!pages.length || this.importing()) return;
+    const files = pages.map(p => p.file);
+    this.runImport(attempt => this.recipes.importFromPhotos(files, attempt), 'err.photoImportFailed', () => this.clearPhotoPages());
+  }
+
+  /** "Gemini is busy, trying again" line shown while a video or photo import retries. */
+  readonly importStatus = signal('');
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly stopRetries = inject(DestroyRef).onDestroy(() => {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+  });
+
+  /** Runs an import try. When the server answers that Gemini was busy and names the next try
+   *  (503 with `nextAttempt`), it says so on screen, waits `retryAfter` seconds and asks for
+   *  that try; the last busy try ends with the error message. */
+  private runImport(call: (attempt: number) => Observable<RecipeDraft>, failKey: TranslationKey, onDone?: () => void, attempt = 0): void {
     this.importing.set(true);
-    this.recipes.importFromPhotos(pages.map(p => p.file)).subscribe({
+    call(attempt).subscribe({
       next: draft => {
         this.importing.set(false);
-        this.clearPhotoPages();
+        this.importStatus.set('');
+        onDone?.();
         this.applyDraft(draft);
         this.toast.show(this.t('edit.imported'));
       },
       error: err => {
+        const busy = err?.status === 503 ? (err.error as { nextAttempt?: number | null; retryAfter?: number; nextIsBackup?: boolean } | null) : null;
+        const next = busy?.nextAttempt;
+        if (typeof next === 'number') {
+          this.importStatus.set(this.t(busy?.nextIsBackup ? 'edit.retryBackup' : 'edit.retrying', { n: next + 1 }));
+          const waitMs = Math.min(10, Math.max(0, Number(busy?.retryAfter) || 0)) * 1000;
+          this.retryTimer = setTimeout(() => this.runImport(call, failKey, onDone, next), waitMs);
+          return;
+        }
         this.importing.set(false);
-        this.toast.show(this.i18n.apiError(err, 'err.photoImportFailed'), 'error');
+        this.importStatus.set('');
+        this.toast.show(this.i18n.apiError(err, failKey), 'error');
       },
     });
   }
@@ -424,19 +453,8 @@ export class RecipeEditorComponent implements OnInit {
 
   importUrl(): void {
     const url = this.importLink.trim();
-    if (!url) return;
-    this.importing.set(true);
-    this.recipes.importFromUrl(url).subscribe({
-      next: draft => {
-        this.importing.set(false);
-        this.applyDraft(draft);
-        this.toast.show(this.t('edit.imported'));
-      },
-      error: err => {
-        this.importing.set(false);
-        this.toast.show(this.i18n.apiError(err, 'err.importFailed'), 'error');
-      },
-    });
+    if (!url || this.importing()) return;
+    this.runImport(attempt => this.recipes.importFromUrl(url, attempt), 'err.importFailed');
   }
 
   save(): void {

@@ -185,6 +185,8 @@ class AiSettingsIn(BaseModel):
 
     videoModel: str = Field(min_length=1, max_length=64)
     photoModel: str = Field(min_length=1, max_length=64)
+    # "" = no fallback; left out = the default fallback model
+    fallbackModel: str | None = Field(default=None, max_length=64)
     effort: Literal["low", "medium", "high"]
     maxPhotos: int = Field(ge=1, le=10)
     dailyLimit: int = Field(ge=0, le=1000)

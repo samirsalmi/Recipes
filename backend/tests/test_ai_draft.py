@@ -12,7 +12,9 @@ httpx2 = pytest.importorskip("httpx2")
 
 from google.genai import types  # noqa: E402
 
+from app import ai_draft  # noqa: E402
 from app.ai_draft import (  # noqa: E402
+    AI_BUSY,
     AI_FAILED,
     DRAFT_SCHEMA,
     NO_RECIPE_PHOTO,
@@ -115,8 +117,8 @@ def test_photo_draft_sends_pages_in_order_as_one_recipe():
 @pytest.mark.parametrize("kwargs", [
     {"finish": "SAFETY"},
     {"finish": "MAX_TOKENS"},
-    {"status": 500},
     {"status": 403},
+    {"status": 400},
 ])
 def test_api_failures_become_a_clear_error(kwargs):
     with pytest.raises(ImportError_, match=AI_FAILED):
@@ -230,3 +232,84 @@ def test_prepare_photo_reads_phone_heic():
     pillow_heif.from_pillow(Image.new("RGB", (400, 300), (10, 120, 200))).save(buf, quality=80)
     with Image.open(io.BytesIO(prepare_photo(buf.getvalue()))) as img:
         assert img.format == "JPEG" and img.size == (400, 300)
+
+
+def _scripted_bundle(script: dict, calls: list):
+    """Gemini fake: script maps a model name to the HTTP status it answers (200 = a good draft).
+    Every request is recorded in `calls` as the model name."""
+
+    def handler(request):
+        model = str(request.url).split("/models/")[1].split(":")[0]
+        calls.append(model)
+        status = script[model]
+        if status != 200:
+            return httpx2.Response(status, json={"error": {"code": status, "message": "The model is overloaded.", "status": "UNAVAILABLE"}})
+        return httpx2.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": json.dumps(MODEL_OUTPUT)}]}, "finishReason": "STOP"}],
+        })
+
+    client = genai.Client(
+        api_key="test-key",
+        http_options=types.HttpOptions(
+            httpx_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+    return client, "main-model", "low"
+
+
+def test_attempt_plan():
+    assert ai_draft.attempt_plan("main", "lite") == ["main"] * 3 + ["lite"] * 3
+    assert ai_draft.attempt_plan("main", "") == ["main"] * 3
+    assert ai_draft.attempt_plan("main", "main") == ["main"] * 3
+
+
+def test_busy_try_says_which_try_comes_next():
+    calls: list = []
+    bundle = _scripted_bundle({"main-model": 503, "lite-model": 200}, calls)
+    with pytest.raises(ai_draft.AiBusy) as first:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=0)
+    assert (first.value.next_attempt, first.value.retry_after, first.value.next_is_backup) == (1, 1.0, False)
+    with pytest.raises(ai_draft.AiBusy) as second:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=1)
+    assert (second.value.next_attempt, second.value.retry_after) == (2, 3.0)
+    with pytest.raises(ai_draft.AiBusy) as third:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=2)
+    assert (third.value.next_attempt, third.value.next_is_backup) == (3, True)
+    draft = draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=3)
+    assert draft["name"] == "Shakshuka"
+    assert calls == ["main-model"] * 3 + ["lite-model"]
+
+
+def test_last_busy_try_has_no_next_try():
+    calls: list = []
+    bundle = _scripted_bundle({"main-model": 500, "lite-model": 429}, calls)
+    with pytest.raises(ai_draft.AiBusy) as last:
+        draft_from_images([b"page"], "en", client_bundle=bundle, fallback="lite-model", attempt=5)
+    assert last.value.next_attempt is None
+    assert str(last.value) == AI_BUSY
+    with pytest.raises(ai_draft.AiBusy) as beyond:
+        draft_from_images([b"page"], "en", client_bundle=bundle, fallback="lite-model", attempt=9)
+    assert beyond.value.next_attempt is None
+    assert calls == ["lite-model"]
+
+
+def test_no_backup_model_means_three_tries():
+    calls: list = []
+    with pytest.raises(ai_draft.AiBusy) as last:
+        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": 503}, calls), fallback="", attempt=2)
+    assert last.value.next_attempt is None
+
+
+def test_a_refused_request_is_not_retried():
+    calls: list = []
+    with pytest.raises(ImportError_) as err:
+        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": 403}, calls), fallback="lite-model")
+    assert not isinstance(err.value, ai_draft.AiBusy)
+    assert str(err.value) == AI_FAILED
+
+
+def test_fallback_setting_defaults_and_checks():
+    assert defaults()["fallbackModel"] == "gemini-3.5-flash-lite"
+    assert effective_settings({"fallbackModel": ""})["fallbackModel"] == ""
+    assert effective_settings({"fallbackModel": "gpt-x"})["fallbackModel"] == "gemini-3.5-flash-lite"

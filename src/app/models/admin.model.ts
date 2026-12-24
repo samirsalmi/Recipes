@@ -5,6 +5,8 @@ export type AiEffort = 'low' | 'medium' | 'high';
 export interface AiImportSettings {
   videoModel: string;
   photoModel: string;
+  /** Model tried when the chosen one stays busy; '' = none. */
+  fallbackModel: string;
   effort: AiEffort;
   maxPhotos: number;
   dailyLimit: number;
