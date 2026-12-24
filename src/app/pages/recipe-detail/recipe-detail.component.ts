@@ -4,7 +4,7 @@ import { Router, RouterLink } from '@angular/router';
 import { BottomSheetComponent, IconComponent } from '../../components';
 import { I18nService } from '../../i18n/i18n.service';
 import { ImagePlaceholderComponent } from '../../components/ui/image-placeholder/image-placeholder.component';
-import { Ingredient, PLAN_SLOTS, PlanSlot, Recipe, UnitSystem } from '../../models';
+import { Ingredient, PLAN_SLOTS, PlanSlot, Recipe, RecipeStep, UnitSystem } from '../../models';
 import {
   AuthService,
   CollectionService,
@@ -141,6 +141,9 @@ type Sheet = 'plan' | 'menu' | 'collection' | null;
               </div>
               <ol class="mt-3 space-y-5">
                 @for (parts of stepParts(); track $index) {
+                  @if (stepGroupStarts(r.steps, $index)) {
+                    <li class="pt-2" data-qa="step-group"><h3 class="eyebrow" dir="auto">{{ r.steps[$index].group }}</h3></li>
+                  }
                   <li class="flex gap-4">
                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-tint font-semibold text-primary">{{ $index + 1 }}</span>
                     <p class="pt-1 leading-relaxed" dir="auto">
@@ -455,6 +458,12 @@ export class RecipeDetailComponent {
       next.has(index) ? next.delete(index) : next.add(index);
       return next;
     });
+  }
+
+  /** True where a step's part ("Crust", "Lemon cream") starts, to show its heading. */
+  stepGroupStarts(steps: RecipeStep[], index: number): boolean {
+    const group = steps[index]?.group;
+    return !!group && group !== steps[index - 1]?.group;
   }
 
   startTimer(part: StepPart, r: Recipe): void {

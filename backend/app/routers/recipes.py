@@ -21,6 +21,7 @@ from ..ai_draft import (
     use_daily_quota,
 )
 from ..import_photo import ALLOWED_CONTENT_TYPES as PHOTO_TYPES
+from ..import_photo import UNTYPED_CONTENT_TYPES as UNTYPED_PHOTO_TYPES
 from ..import_photo import MAX_UPLOAD_BYTES, TOO_MANY, UNSUPPORTED, prepare_photo
 from ..import_url import ImportError_, fetch_html, parse_recipe_html
 from ..import_video import fetch_social, fetch_youtube, social_source_text, video_kind, youtube_source_text
@@ -147,7 +148,7 @@ async def import_photo(
     try:
         images = []
         for upload in files:
-            if upload.content_type not in PHOTO_TYPES:
+            if (upload.content_type or "") not in PHOTO_TYPES | UNTYPED_PHOTO_TYPES:
                 raise HTTPException(status_code=400, detail=UNSUPPORTED)
             images.append(await run_in_threadpool(prepare_photo, await upload.read(MAX_UPLOAD_BYTES + 1)))
         use_daily_quota(current_user.id, conf["dailyLimit"])

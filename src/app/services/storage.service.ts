@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, catchError, map, of } from 'rxjs';
+import { Observable, catchError, from, map, of, switchMap } from 'rxjs';
 import {
   ActivityPage,
   AiImportSettings,
@@ -26,6 +26,7 @@ import {
   User,
 } from '../models';
 import { environment } from '../../environments/environment';
+import { shrinkImage } from '../utils/image-file';
 
 const API = environment.apiBaseUrl;
 
@@ -124,9 +125,13 @@ export class StorageService {
 
   /** Photos of one recipe, in page order -> one draft (POST /recipes/import-photo). */
   importRecipeFromPhotos(files: File[]): Observable<RecipeDraft> {
-    const form = new FormData();
-    for (const file of files) form.append('files', file, file.name);
-    return this.http.post<RecipeDraft>(`${API}/recipes/import-photo`, form);
+    return from(Promise.all(files.map(file => shrinkImage(file, 2048)))).pipe(
+      switchMap(pages => {
+        const form = new FormData();
+        for (const page of pages) form.append('files', page, page.name);
+        return this.http.post<RecipeDraft>(`${API}/recipes/import-photo`, form);
+      })
+    );
   }
 
   /** Admin only: video/photo import settings. */
@@ -166,10 +171,15 @@ export class StorageService {
     return this.http.put<IngredientAisleSaved>(`${API}/recipes/ingredient-aisles`, { name, aisle });
   }
 
+  /** Recipe photo -> Cloudinary URL. Big camera photos are shrunk in the browser first. */
   uploadImage(file: File): Observable<{ url: string }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    return this.http.post<{ url: string }>(`${API}/images`, formData);
+    return from(shrinkImage(file)).pipe(
+      switchMap(photo => {
+        const formData = new FormData();
+        formData.append('file', photo, photo.name);
+        return this.http.post<{ url: string }>(`${API}/images`, formData);
+      })
+    );
   }
 
   // ---------- favorites ----------

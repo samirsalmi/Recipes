@@ -23,4 +23,15 @@ describe('recipe-text', () => {
     expect(stepsToText([{ text: 'A', timerMinutes: null }, { text: 'B', timerMinutes: 5 }])).toBe('A\n\nB');
     expect(textToSteps('   ')).toEqual([]);
   });
+
+  it('groups steps under "Name:" lines and writes the headers back', () => {
+    const steps = textToSteps('Crust:\n\nRub the butter in.\n\nBake 15 minutes.\n\nLemon cream:\n\nWhisk until thick.');
+    expect(steps.map(s => [s.group ?? null, s.text])).toEqual([
+      ['Crust', 'Rub the butter in.'],
+      ['Crust', 'Bake 15 minutes.'],
+      ['Lemon cream', 'Whisk until thick.'],
+    ]);
+    expect(stepsToText(steps)).toBe('Crust:\n\nRub the butter in.\n\nBake 15 minutes.\n\nLemon cream:\n\nWhisk until thick.');
+    expect(textToSteps('Mix well: then rest.').map(s => s.text)).toEqual(['Mix well: then rest.']);
+  });
 });

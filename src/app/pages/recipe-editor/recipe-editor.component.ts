@@ -65,7 +65,11 @@ export interface AisleRow {
         <div class="mt-4" data-qa="photo-import">
           <div class="flex flex-wrap items-center gap-2">
             <label class="btn-secondary cursor-pointer" [class.opacity-60]="importing()">
-              <app-icon name="camera" [size]="18" /> {{ photoPages().length ? t('edit.photoAddPage') : t('edit.photoImport') }}
+              <app-icon name="camera" [size]="18" /> {{ photoPages().length ? t('edit.photoTakePage') : t('edit.photoTake') }}
+              <input type="file" accept="image/*" capture="environment" class="sr-only" (change)="addPhotoPages($event)" [disabled]="importing()" data-qa="photo-import-camera" />
+            </label>
+            <label class="btn-secondary cursor-pointer" [class.opacity-60]="importing()">
+              <app-icon name="folder" [size]="18" /> {{ photoPages().length ? t('edit.photoAddPage') : t('edit.photoImport') }}
               <input type="file" accept="image/*" multiple class="sr-only" (change)="addPhotoPages($event)" [disabled]="importing()" data-qa="photo-import-input" />
             </label>
             @if (photoPages().length) {
@@ -139,12 +143,20 @@ export interface AisleRow {
 
         <div>
           <span class="label">{{ t('edit.photo') }} <span class="font-normal text-muted">({{ t('common.optional') }})</span></span>
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-3">
             @if (image()) { <img [src]="image()" alt="" class="h-20 w-28 rounded-2xl object-cover" /> }
-            <label class="btn-secondary cursor-pointer">
-              <app-icon name="camera" [size]="18" /> {{ uploading() ? t('edit.uploading') : image() ? t('edit.changePhoto') : t('edit.addPhoto') }}
-              <input type="file" accept="image/*" capture="environment" class="sr-only" (change)="upload($event)" [disabled]="uploading()" />
-            </label>
+            @if (uploading()) {
+              <span class="text-sm text-muted" role="status">{{ t('edit.uploading') }}</span>
+            } @else {
+              <label class="btn-secondary cursor-pointer">
+                <app-icon name="camera" [size]="18" /> {{ t('edit.takePhoto') }}
+                <input type="file" accept="image/*" capture="environment" class="sr-only" (change)="upload($event)" data-qa="recipe-photo-camera" />
+              </label>
+              <label class="btn-secondary cursor-pointer">
+                <app-icon name="folder" [size]="18" /> {{ image() ? t('edit.changePhoto') : t('edit.addPhoto') }}
+                <input type="file" accept="image/*" class="sr-only" (change)="upload($event)" data-qa="recipe-photo-input" />
+              </label>
+            }
             @if (image()) { <button type="button" class="btn-ghost" (click)="image.set('')">{{ t('common.remove') }}</button> }
           </div>
         </div>
@@ -348,7 +360,9 @@ export class RecipeEditorComponent implements OnInit {
   }
 
   upload(event: Event): void {
-    const file = (event.target as HTMLInputElement).files?.[0];
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ''; // the same photo can be picked again after an error
     if (!file) return;
     this.uploading.set(true);
     this.storage.uploadImage(file).subscribe({
@@ -356,9 +370,9 @@ export class RecipeEditorComponent implements OnInit {
         this.image.set(res.url);
         this.uploading.set(false);
       },
-      error: () => {
+      error: err => {
         this.uploading.set(false);
-        this.toast.show(this.i18n.apiError(null, 'edit.photoFail'), 'error');
+        this.toast.show(this.i18n.apiError(err, 'edit.photoFail'), 'error');
       },
     });
   }
@@ -369,7 +383,8 @@ export class RecipeEditorComponent implements OnInit {
 
   addPhotoPages(event: Event): void {
     const input = event.target as HTMLInputElement;
-    const files = Array.from(input.files ?? []).filter(f => f.type.startsWith('image/'));
+    // Camera photos can arrive with no type (some Android browsers): let the server judge those.
+    const files = Array.from(input.files ?? []).filter(f => !f.type || f.type.startsWith('image/'));
     input.value = ''; // picking the same file again still fires (change)
     if (!files.length) return;
     const room = MAX_PHOTO_PAGES - this.photoPages().length;
