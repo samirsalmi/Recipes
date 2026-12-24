@@ -114,11 +114,6 @@ def test_photo_draft_sends_pages_in_order_as_one_recipe():
     assert draft["source"]["url"] is None
 
 
-@pytest.fixture(autouse=True)
-def no_retry_pauses(monkeypatch):
-    monkeypatch.setattr(ai_draft, "_sleep", lambda seconds: None)
-
-
 @pytest.mark.parametrize("kwargs", [
     {"finish": "SAFETY"},
     {"finish": "MAX_TOKENS"},
@@ -240,14 +235,13 @@ def test_prepare_photo_reads_phone_heic():
 
 
 def _scripted_bundle(script: dict, calls: list):
-    """Gemini fake: script maps a model name to the HTTP statuses it answers in turn (200 = a
-    good draft). Every request is recorded in `calls` as the model name."""
+    """Gemini fake: script maps a model name to the HTTP status it answers (200 = a good draft).
+    Every request is recorded in `calls` as the model name."""
 
     def handler(request):
         model = str(request.url).split("/models/")[1].split(":")[0]
         calls.append(model)
-        statuses = script[model]
-        status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+        status = script[model]
         if status != 200:
             return httpx2.Response(status, json={"error": {"code": status, "message": "The model is overloaded.", "status": "UNAVAILABLE"}})
         return httpx2.Response(200, json={
@@ -264,40 +258,55 @@ def _scripted_bundle(script: dict, calls: list):
     return client, "main-model", "low"
 
 
-def test_busy_model_is_retried_then_succeeds():
+def test_attempt_plan():
+    assert ai_draft.attempt_plan("main", "lite") == ["main"] * 3 + ["lite"] * 3
+    assert ai_draft.attempt_plan("main", "") == ["main"] * 3
+    assert ai_draft.attempt_plan("main", "main") == ["main"] * 3
+
+
+def test_busy_try_says_which_try_comes_next():
     calls: list = []
-    draft = draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": [503, 503, 200]}, calls), fallback="lite-model")
+    bundle = _scripted_bundle({"main-model": 503, "lite-model": 200}, calls)
+    with pytest.raises(ai_draft.AiBusy) as first:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=0)
+    assert (first.value.next_attempt, first.value.retry_after, first.value.next_is_backup) == (1, 1.0, False)
+    with pytest.raises(ai_draft.AiBusy) as second:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=1)
+    assert (second.value.next_attempt, second.value.retry_after) == (2, 3.0)
+    with pytest.raises(ai_draft.AiBusy) as third:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=2)
+    assert (third.value.next_attempt, third.value.next_is_backup) == (3, True)
+    draft = draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=3)
     assert draft["name"] == "Shakshuka"
-    assert calls == ["main-model"] * 3
+    assert calls == ["main-model"] * 3 + ["lite-model"]
 
 
-def test_falls_back_when_the_main_model_stays_busy():
+def test_last_busy_try_has_no_next_try():
     calls: list = []
-    script = {"main-model": [503], "lite-model": [429, 200]}
-    draft = draft_from_text("text", {}, "en", client_bundle=_scripted_bundle(script, calls), fallback="lite-model")
-    assert draft["name"] == "Shakshuka"
-    assert calls == ["main-model"] * 3 + ["lite-model"] * 2
+    bundle = _scripted_bundle({"main-model": 500, "lite-model": 429}, calls)
+    with pytest.raises(ai_draft.AiBusy) as last:
+        draft_from_images([b"page"], "en", client_bundle=bundle, fallback="lite-model", attempt=5)
+    assert last.value.next_attempt is None
+    assert str(last.value) == AI_BUSY
+    with pytest.raises(ai_draft.AiBusy) as beyond:
+        draft_from_images([b"page"], "en", client_bundle=bundle, fallback="lite-model", attempt=9)
+    assert beyond.value.next_attempt is None
+    assert calls == ["lite-model"]
 
 
-def test_busy_everywhere_gives_the_busy_message():
+def test_no_backup_model_means_three_tries():
     calls: list = []
-    with pytest.raises(ImportError_, match=AI_BUSY):
-        draft_from_images([b"page"], "en", client_bundle=_scripted_bundle({"main-model": [500], "lite-model": [503]}, calls), fallback="lite-model")
-    assert calls == ["main-model"] * 3 + ["lite-model"] * 3
-
-
-def test_no_fallback_when_none_is_set():
-    calls: list = []
-    with pytest.raises(ImportError_, match=AI_BUSY):
-        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": [503]}, calls), fallback="")
-    assert calls == ["main-model"] * 3
+    with pytest.raises(ai_draft.AiBusy) as last:
+        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": 503}, calls), fallback="", attempt=2)
+    assert last.value.next_attempt is None
 
 
 def test_a_refused_request_is_not_retried():
     calls: list = []
-    with pytest.raises(ImportError_, match=AI_FAILED):
-        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": [403]}, calls), fallback="lite-model")
-    assert calls == ["main-model"]
+    with pytest.raises(ImportError_) as err:
+        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": 403}, calls), fallback="lite-model")
+    assert not isinstance(err.value, ai_draft.AiBusy)
+    assert str(err.value) == AI_FAILED
 
 
 def test_fallback_setting_defaults_and_checks():

@@ -204,12 +204,12 @@ export class RecipeService {
     return this.storage.getMyRecipes();
   }
 
-  importFromUrl(url: string): Observable<RecipeDraft> {
-    return this.storage.importRecipeFromUrl(url);
+  importFromUrl(url: string, attempt = 0): Observable<RecipeDraft> {
+    return this.storage.importRecipeFromUrl(url, attempt);
   }
 
-  importFromPhotos(files: File[]): Observable<RecipeDraft> {
-    return this.storage.importRecipeFromPhotos(files);
+  importFromPhotos(files: File[], attempt = 0): Observable<RecipeDraft> {
+    return this.storage.importRecipeFromPhotos(files, attempt);
   }
 
   private mergeRecipe(recipe: Recipe): void {

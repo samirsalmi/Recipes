@@ -883,6 +883,8 @@ export const ar: Record<string, string> = {
   "edit.photoPage": "الصفحة {n}",
   "edit.photoRemove": "احذف الصفحة {n}",
   "edit.photoTooMany": "يمكنك إضافة حتى {max} صفحات.",
+  "edit.retrying": "Gemini مشغول. فشلت المحاولة، جارٍ المحاولة مجددًا (المحاولة {n})...",
+  "edit.retryBackup": "ما زال Gemini مشغولًا. جارٍ تجربة النموذج الاحتياطي (المحاولة {n})...",
   // ---- ---- join
   "join.invited": "أنت مدعو",
   "join.title": "هل تنضم إلى {name}؟",

@@ -885,6 +885,8 @@ export const en = {
   "edit.photoPage": "Page {n}",
   "edit.photoRemove": "Remove page {n}",
   "edit.photoTooMany": "You can add up to {max} pages.",
+  "edit.retrying": "Gemini is busy. Failed, trying again (try {n})...",
+  "edit.retryBackup": "Gemini is still busy. Trying the backup model (try {n})...",
   // ---- ---- join
   "join.invited": "You're invited",
   "join.title": "Join {name}?",

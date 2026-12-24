@@ -119,17 +119,18 @@ export class StorageService {
     return this.http.post<Recipe>(`${API}/recipes/${id}/twist`, {});
   }
 
-  importRecipeFromUrl(url: string): Observable<RecipeDraft> {
-    return this.http.post<RecipeDraft>(`${API}/recipes/import-url`, { url });
+  /** `attempt`: which try of a busy video import to make (the server's 503 names the next). */
+  importRecipeFromUrl(url: string, attempt = 0): Observable<RecipeDraft> {
+    return this.http.post<RecipeDraft>(`${API}/recipes/import-url`, { url }, { params: { attempt } });
   }
 
   /** Photos of one recipe, in page order -> one draft (POST /recipes/import-photo). */
-  importRecipeFromPhotos(files: File[]): Observable<RecipeDraft> {
+  importRecipeFromPhotos(files: File[], attempt = 0): Observable<RecipeDraft> {
     return from(Promise.all(files.map(file => shrinkImage(file, 2048)))).pipe(
       switchMap(pages => {
         const form = new FormData();
         for (const page of pages) form.append('files', page, page.name);
-        return this.http.post<RecipeDraft>(`${API}/recipes/import-photo`, form);
+        return this.http.post<RecipeDraft>(`${API}/recipes/import-photo`, form, { params: { attempt } });
       })
     );
   }

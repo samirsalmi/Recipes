@@ -883,6 +883,8 @@ export const fr: Record<string, string> = {
   "edit.photoPage": "Page {n}",
   "edit.photoRemove": "Retirer la page {n}",
   "edit.photoTooMany": "Vous pouvez ajouter jusqu'à {max} pages.",
+  "edit.retrying": "Gemini est surchargé. Échec, nouvel essai (essai {n})...",
+  "edit.retryBackup": "Gemini est toujours surchargé. Essai avec le modèle de secours (essai {n})...",
   // ---- ---- join
   "join.invited": "Vous êtes invité",
   "join.title": "Rejoindre {name} ?",

@@ -3,6 +3,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
@@ -12,12 +13,14 @@ from ..households import get_membership, household_aisles, log_activity
 from ..ai_draft import (
     DAILY_LIMIT_REACHED,
     NOT_CONFIGURED,
+    AiBusy,
     AiNotConfigured,
     DailyLimitReached,
     ai_configured,
     draft_from_images,
     draft_from_text,
     import_settings,
+    use_attempt_quota,
     use_daily_quota,
 )
 from ..import_photo import ALLOWED_CONTENT_TYPES as PHOTO_TYPES
@@ -97,8 +100,24 @@ def list_my_recipes(
     return [to_summary(row, db, twist_count=counts.get(row.id, 0)) for row in rows]
 
 
+def _busy_response(err: AiBusy) -> JSONResponse:
+    """503 for a busy try. `nextAttempt` (None when all tries are used) tells the app which try
+    to ask for after `retryAfter` seconds, so it can show "trying again" in between."""
+    return JSONResponse(status_code=503, content={
+        "detail": str(err),
+        "nextAttempt": err.next_attempt,
+        "retryAfter": err.retry_after,
+        "nextIsBackup": err.next_is_backup,
+    })
+
+
 @router.post("/import-url")
-async def import_url(body: ImportUrlIn, db: Session = Depends(get_db), current_user: UserRow = Depends(get_current_user)):
+async def import_url(
+    body: ImportUrlIn,
+    attempt: int = Query(0, ge=0, le=20),
+    db: Session = Depends(get_db),
+    current_user: UserRow = Depends(get_current_user),
+):
     """Fetch a page server-side (SSRF-guarded, see app/import_url.py) and return a draft for
     the add-recipe form. Recipe sites: their schema.org Recipe JSON-LD. YouTube and social video
     links (app/import_video.py): the video's text, turned into a draft by app/ai_draft.py.
@@ -120,11 +139,16 @@ async def import_url(body: ImportUrlIn, db: Session = Depends(get_db), current_u
             text = social_source_text(info)
             source = {"title": info["site"], "author": info["author"], "url": info["url"], "adaptation": "Rewritten from a video caption"}
         conf = import_settings(db)
-        use_daily_quota(current_user.id, conf["dailyLimit"])
-        return await run_in_threadpool(
+        use_daily_quota(current_user.id, conf["dailyLimit"], count=False)
+        use_attempt_quota(current_user.id, conf["dailyLimit"])
+        draft = await run_in_threadpool(
             draft_from_text, text, source, current_user.language or "en", None,
-            conf["videoModel"], conf["effort"], conf["fallbackModel"],
+            conf["videoModel"], conf["effort"], conf["fallbackModel"], attempt,
         )
+        use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
+        return draft
+    except AiBusy as err:
+        return _busy_response(err)
     except AiNotConfigured:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
     except DailyLimitReached:
@@ -136,6 +160,7 @@ async def import_url(body: ImportUrlIn, db: Session = Depends(get_db), current_u
 @router.post("/import-photo")
 async def import_photo(
     files: list[UploadFile] = File(...),
+    attempt: int = Query(0, ge=0, le=20),
     db: Session = Depends(get_db),
     current_user: UserRow = Depends(get_current_user),
 ):
@@ -152,11 +177,16 @@ async def import_photo(
             if (upload.content_type or "") not in PHOTO_TYPES | UNTYPED_PHOTO_TYPES:
                 raise HTTPException(status_code=400, detail=UNSUPPORTED)
             images.append(await run_in_threadpool(prepare_photo, await upload.read(MAX_UPLOAD_BYTES + 1)))
-        use_daily_quota(current_user.id, conf["dailyLimit"])
-        return await run_in_threadpool(
+        use_daily_quota(current_user.id, conf["dailyLimit"], count=False)
+        use_attempt_quota(current_user.id, conf["dailyLimit"])
+        draft = await run_in_threadpool(
             draft_from_images, images, current_user.language or "en", None,
-            conf["photoModel"], conf["effort"], conf["fallbackModel"],
+            conf["photoModel"], conf["effort"], conf["fallbackModel"], attempt,
         )
+        use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
+        return draft
+    except AiBusy as err:
+        return _busy_response(err)
     except AiNotConfigured:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
     except DailyLimitReached:
