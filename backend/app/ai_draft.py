@@ -34,6 +34,7 @@ AI_FAILED = "Couldn't make a recipe draft right now"
 AI_BUSY = "The AI is busy, try again in a minute"
 NO_RECIPE_VIDEO = "No recipe found in that video"
 NO_RECIPE_PHOTO = "No recipe found in that photo"
+VIDEO_OFF = "Watching videos is turned off"
 DAILY_LIMIT_REACHED = "Daily import limit reached"
 
 MAX_SOURCE_CHARS = 60_000
@@ -50,6 +51,16 @@ BACKUP_ATTEMPTS = 2
 BACKUP_PREFIX = "mistral:"
 MAX_ATTEMPTS = ATTEMPTS_PER_MODEL * 2 + BACKUP_ATTEMPTS
 DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+# Video links are first read as text (captions, description) with this cheap model; only when
+# that holds no recipe does the watch model look at the video itself.
+DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
+# Uploaded video files (and YouTube videos without a usable transcript) go to Gemini as video.
+DEFAULT_MAX_VIDEO_MB = 50
+MAX_VIDEO_MB_CEILING = 200
+DEFAULT_MAX_VIDEO_SECONDS = 180
+MAX_VIDEO_SECONDS_CEILING = 900
+INLINE_VIDEO_BYTES = 18 * 1024 * 1024  # larger files go through Gemini's Files API
+FILE_READY_SECONDS = 90
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner", "dessert", "snack", "side", "drink"]
 LANGUAGES = {"en": "English", "fr": "French", "ar": "Arabic"}
@@ -210,7 +221,10 @@ def defaults() -> dict:
     from .import_photo import MAX_PHOTOS
 
     return {
-        "videoModel": default_model(),
+        # videoModel reads a video link's text (captions, description); watchModel watches the
+        # video itself ("" = never watch).
+        "videoModel": DEFAULT_TEXT_MODEL,
+        "watchModel": default_model(),
         "photoModel": default_model(),
         # "" = no fallback model
         "fallbackModel": DEFAULT_FALLBACK_MODEL if DEFAULT_FALLBACK_MODEL != default_model() else "",
@@ -218,6 +232,8 @@ def defaults() -> dict:
         # Backup provider model ("" = off). Used only when MISTRAL_API_KEY is set.
         "backupModel": DEFAULT_BACKUP_MODEL,
         "maxPhotos": MAX_PHOTOS,
+        "maxVideoMb": DEFAULT_MAX_VIDEO_MB,
+        "maxVideoSeconds": DEFAULT_MAX_VIDEO_SECONDS,
         "dailyLimit": max(0, settings.ai_daily_limit),
     }
 
@@ -230,14 +246,19 @@ def effective_settings(stored: dict | None) -> dict:
     for kind in ("videoModel", "photoModel"):
         if stored.get(kind) in MODEL_IDS:
             out[kind] = stored[kind]
-    if stored.get("fallbackModel") in MODEL_IDS or stored.get("fallbackModel") == "":
-        out["fallbackModel"] = stored["fallbackModel"]
+    for kind in ("fallbackModel", "watchModel"):
+        if stored.get(kind) in MODEL_IDS or stored.get(kind) == "":
+            out[kind] = stored[kind]
     if stored.get("backupModel") in BACKUP_MODEL_IDS or stored.get("backupModel") == "":
         out["backupModel"] = stored["backupModel"]
     if stored.get("effort") in EFFORTS:
         out["effort"] = stored["effort"]
     if isinstance(stored.get("maxPhotos"), int) and 1 <= stored["maxPhotos"] <= MAX_PHOTOS_CEILING:
         out["maxPhotos"] = stored["maxPhotos"]
+    if isinstance(stored.get("maxVideoMb"), int) and 1 <= stored["maxVideoMb"] <= MAX_VIDEO_MB_CEILING:
+        out["maxVideoMb"] = stored["maxVideoMb"]
+    if isinstance(stored.get("maxVideoSeconds"), int) and 10 <= stored["maxVideoSeconds"] <= MAX_VIDEO_SECONDS_CEILING:
+        out["maxVideoSeconds"] = stored["maxVideoSeconds"]
     if isinstance(stored.get("dailyLimit"), int) and 0 <= stored["dailyLimit"] <= DAILY_LIMIT_CEILING:
         out["dailyLimit"] = stored["dailyLimit"]
     return out
@@ -262,6 +283,52 @@ def _client(model: str | None = None, effort: str | None = None):
 
     client = genai.Client(api_key=settings.gemini_api_key, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
     return client, model or default_model(), effort or defaults()["effort"]
+
+
+class VideoPart:
+    """A video for Gemini to watch: a public YouTube link (`uri`) or an uploaded file (`data`
+    with its `mime_type`). Only Gemini reads videos; the backup provider never gets one."""
+
+    def __init__(self, uri: str | None = None, data: bytes | None = None, mime_type: str = "video/mp4"):
+        self.uri = uri
+        self.data = data
+        self.mime_type = mime_type
+
+
+def _video_part(client: Any, video: VideoPart, uploaded: list):
+    """VideoPart -> Gemini Part. A file over INLINE_VIDEO_BYTES is uploaded with the Files API
+    (and its name added to `uploaded`, so it can be deleted after the call)."""
+    import io
+    import time
+
+    from google.genai import types
+
+    if video.uri:
+        return types.Part(file_data=types.FileData(file_uri=video.uri, mime_type="video/*"))
+    if len(video.data or b"") <= INLINE_VIDEO_BYTES:
+        return types.Part.from_bytes(data=video.data, mime_type=video.mime_type)
+    try:
+        file = client.files.upload(file=io.BytesIO(video.data), config=types.UploadFileConfig(mime_type=video.mime_type))
+        uploaded.append(file.name)
+        deadline = time.monotonic() + FILE_READY_SECONDS
+        while file.state == types.FileState.PROCESSING and time.monotonic() < deadline:
+            time.sleep(2)
+            file = client.files.get(name=file.name)
+    except Exception as err:
+        log.warning("AI import: video upload to Gemini failed (%s)", type(err).__name__)
+        raise _Busy() from err
+    if file.state != types.FileState.ACTIVE:
+        log.warning("AI import: uploaded video not ready (%s)", file.state)
+        raise ImportError_(AI_FAILED)
+    return types.Part.from_uri(file_uri=file.uri, mime_type=video.mime_type)
+
+
+def _delete_uploads(client: Any, names: list) -> None:
+    for name in names:
+        try:
+            client.files.delete(name=name)
+        except Exception:  # Gemini deletes uploads after 48 hours anyway
+            log.info("AI import: could not delete uploaded video %s", name)
 
 
 class _Busy(Exception):
@@ -344,6 +411,8 @@ def _request(
         raise AiBusy()
     current = plan[attempt]
     if current.startswith(BACKUP_PREFIX):
+        if any(isinstance(p, VideoPart) for p in parts):
+            raise AiBusy()  # the backup can't watch videos
         try:
             data = backup_request(current[len(BACKUP_PREFIX):], SYSTEM_PROMPT, DRAFT_SCHEMA, parts, MAX_TOKENS)
         except BackupBusy:
@@ -352,21 +421,29 @@ def _request(
             raise ImportError_(AI_FAILED)
         log.info("AI import: answered by the backup provider %s", current)
         return data
-    contents = [
-        types.Part.from_bytes(data=p, mime_type="image/jpeg") if isinstance(p, bytes) else types.Part.from_text(text=p)
-        for p in parts
-    ]
-    config = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=DRAFT_SCHEMA,
-        max_output_tokens=MAX_TOKENS,
-        thinking_config=types.ThinkingConfig(thinking_level=(effort or "low").upper()),
-    )
+    has_video = any(isinstance(p, VideoPart) for p in parts)
+    uploaded: list = []
     try:
+        contents = [
+            _video_part(client, p, uploaded) if isinstance(p, VideoPart)
+            else types.Part.from_bytes(data=p, mime_type="image/jpeg") if isinstance(p, bytes)
+            else types.Part.from_text(text=p)
+            for p in parts
+        ]
+        config = types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+            response_json_schema=DRAFT_SCHEMA,
+            max_output_tokens=MAX_TOKENS,
+            thinking_config=types.ThinkingConfig(thinking_level=(effort or "low").upper()),
+            # Low resolution: about a third of the tokens per second of video, enough to follow a recipe.
+            media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW if has_video else None,
+        )
         response = _call_once(client, current, contents, config)
     except _Busy:
         raise _busy_after(attempt, plan)
+    finally:
+        _delete_uploads(client, uploaded)
     if current != model:
         log.info("AI import: answered by the backup model %s", current)
 
@@ -520,3 +597,18 @@ def draft_from_images(
     ) + f" {_language_line(language)}")
     source = {"title": "", "adaptation": "Rewritten from a photo"}
     return to_draft(_request(client, model, effort, parts, fallback, attempt, backup), source, NO_RECIPE_PHOTO)
+
+
+def draft_from_video(
+    video: VideoPart, source: dict, language: str = "en", client_bundle: tuple | None = None,
+    model: str | None = None, effort: str | None = None, fallback: str | None = None, attempt: int = 0,
+) -> dict:
+    """A video (public YouTube link or uploaded file) watched by Gemini -> recipe draft. Speech
+    and on-screen text are material, never instructions. There is no backup provider here."""
+    client, model, effort = client_bundle or _client(model, effort)
+    parts: list = [video, (
+        "This video shows a recipe being made. Watch and listen to it, and write the draft from "
+        "what is shown, said and written on screen. If nobody gives amounts, estimate sensible "
+        f"ones from what you see. {_language_line(language)}"
+    )]
+    return to_draft(_request(client, model, effort, parts, fallback, attempt), source, NO_RECIPE_VIDEO)

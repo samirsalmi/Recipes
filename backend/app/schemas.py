@@ -185,6 +185,11 @@ class AiSettingsIn(BaseModel):
 
     videoModel: str = Field(min_length=1, max_length=64)
     photoModel: str = Field(min_length=1, max_length=64)
+    # Model that watches videos (YouTube without a usable transcript, uploaded files);
+    # "" = never watch; left out = the default
+    watchModel: str | None = Field(default=None, max_length=64)
+    maxVideoMb: int | None = Field(default=None, ge=1, le=200)
+    maxVideoSeconds: int | None = Field(default=None, ge=10, le=900)
     # "" = no fallback; left out = the default fallback model
     fallbackModel: str | None = Field(default=None, max_length=64)
     effort: Literal["low", "medium", "high"]

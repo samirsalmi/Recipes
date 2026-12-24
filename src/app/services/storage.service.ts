@@ -15,6 +15,7 @@ import {
   GroceryList,
   Household,
   HouseholdSettingsUpdate,
+  ImportLimits,
   InvitePreview,
   PlanEntry,
   PlanEntryCreate,
@@ -119,9 +120,21 @@ export class StorageService {
     return this.http.post<Recipe>(`${API}/recipes/${id}/twist`, {});
   }
 
-  /** `attempt`: which try of a busy video import to make (the server's 503 names the next). */
-  importRecipeFromUrl(url: string, attempt = 0): Observable<RecipeDraft> {
-    return this.http.post<RecipeDraft>(`${API}/recipes/import-url`, { url }, { params: { attempt } });
+  /** `attempt`/`stage`: which try of a busy video import to make (the server's 503 names the
+   *  next try, and whether it reads the video's text or watches the video). */
+  importRecipeFromUrl(url: string, attempt = 0, stage = 'text'): Observable<RecipeDraft> {
+    return this.http.post<RecipeDraft>(`${API}/recipes/import-url`, { url }, { params: { attempt, stage } });
+  }
+
+  /** A cooking video from the phone -> one draft (POST /recipes/import-video-file). */
+  importRecipeFromVideo(file: File, attempt = 0): Observable<RecipeDraft> {
+    const form = new FormData();
+    form.append('file', file, file.name || 'video.mp4');
+    return this.http.post<RecipeDraft>(`${API}/recipes/import-video-file`, form, { params: { attempt } });
+  }
+
+  getImportLimits(): Observable<ImportLimits> {
+    return this.http.get<ImportLimits>(`${API}/recipes/import-limits`);
   }
 
   /** Photos of one recipe, in page order -> one draft (POST /recipes/import-photo). */

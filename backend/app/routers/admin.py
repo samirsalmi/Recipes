@@ -34,7 +34,8 @@ def get_ai_settings(db: Session = Depends(get_db), admin: UserRow = Depends(requ
 
 @router.put("/ai-settings")
 def update_ai_settings(body: AiSettingsIn, db: Session = Depends(get_db), admin: UserRow = Depends(require_admin)):
-    if body.videoModel not in MODEL_IDS or body.photoModel not in MODEL_IDS or body.fallbackModel not in MODEL_IDS | {"", None}:
+    if body.videoModel not in MODEL_IDS or body.photoModel not in MODEL_IDS or body.fallbackModel not in MODEL_IDS | {"", None} \
+            or body.watchModel not in MODEL_IDS | {"", None}:
         raise HTTPException(status_code=422, detail="Unknown model")
     if body.backupModel not in BACKUP_MODEL_IDS | {"", None}:
         raise HTTPException(status_code=422, detail="Unknown model")

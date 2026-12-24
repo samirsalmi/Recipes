@@ -204,8 +204,12 @@ export class RecipeService {
     return this.storage.getMyRecipes();
   }
 
-  importFromUrl(url: string, attempt = 0): Observable<RecipeDraft> {
-    return this.storage.importRecipeFromUrl(url, attempt);
+  importFromUrl(url: string, attempt = 0, stage = 'text'): Observable<RecipeDraft> {
+    return this.storage.importRecipeFromUrl(url, attempt, stage);
+  }
+
+  importFromVideo(file: File, attempt = 0): Observable<RecipeDraft> {
+    return this.storage.importRecipeFromVideo(file, attempt);
   }
 
   importFromPhotos(files: File[], attempt = 0): Observable<RecipeDraft> {

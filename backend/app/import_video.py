@@ -6,15 +6,19 @@ redirect re-checks, timeout and size cap apply. The parse functions are pure and
 tests exercise. The text gathered here goes to `draft_from_text()` in app/ai_draft.py.
 
 Limits (by design for now):
-- YouTube captions are read from the watch page's caption tracks. YouTube sometimes serves an
-  empty track to servers; the description alone is then used, which is enough for videos that
-  list the recipe there.
+- YouTube captions are read with youtube-transcript-api first, then from the watch page's
+  caption tracks. YouTube blocks many cloud servers from both; the description alone is then
+  used, and when that holds no recipe the import has Gemini watch the public video instead
+  (see `import_url()` in app/routers/recipes.py).
+- A link in a caption or description that leads to a recipe page is read with the ordinary
+  recipe-site import first (`recipe_links()`), so no AI is needed for it.
 - Social platforms often answer servers with a login wall. Only the caption that the page
   exposes (og:description, TikTok's page data) is read; the audio is not transcribed. When no
   usable caption comes back, the import fails with `SOCIAL_BLOCKED`.
 """
 
 import json
+import logging
 import re
 from html import unescape
 from html.parser import HTMLParser
@@ -23,8 +27,11 @@ from urllib.parse import parse_qs, urlparse
 
 from .import_url import ImportError_, fetch_text
 
+log = logging.getLogger(__name__)
+
 VIDEO_PAGE_MAX_BYTES = 6 * 1024 * 1024  # YouTube watch pages run past 1 MB
 TRANSCRIPT_MAX_BYTES = 2 * 1024 * 1024
+TRANSCRIPT_MAX_CHARS = 50_000
 MIN_CAPTION_CHARS = 60
 SOCIAL_BLOCKED = "That site didn't share the video's caption"
 VIDEO_HEADERS = {"Accept-Language": "en-US,en;q=0.8", "Cookie": "CONSENT=YES+1"}
@@ -141,13 +148,38 @@ def parse_transcript_xml(xml: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def fetch_youtube(url: str) -> dict:
+TRANSCRIPT_LANGUAGES = ("en", "fr", "ar", "es", "it", "de", "pt")
+
+
+def fetch_transcript_text(video_id: str, language: str = "en") -> str:
+    """Captions through youtube-transcript-api: the user's language first, then common ones,
+    then whatever track the video has. "" when YouTube refuses (it often blocks cloud servers)."""
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+
+        api = YouTubeTranscriptApi()
+        languages = list(dict.fromkeys([language, *TRANSCRIPT_LANGUAGES]))
+        try:
+            fetched = api.fetch(video_id, languages=languages)
+        except Exception:
+            tracks = list(api.list(video_id))
+            if not tracks:
+                return ""
+            fetched = tracks[0].fetch()
+        text = " ".join(snippet.text.strip() for snippet in fetched if snippet.text and snippet.text.strip())
+    except Exception as err:  # blocked, captions disabled, network...: fall back to the watch page
+        log.info("Video import: no transcript from youtube-transcript-api (%s)", type(err).__name__)
+        return ""
+    return re.sub(r"\s+", " ", text)[:TRANSCRIPT_MAX_CHARS]
+
+
+def fetch_youtube(url: str, language: str = "en") -> dict:
     video_id = youtube_id(url)
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
     _, html = fetch_text(watch_url, max_bytes=VIDEO_PAGE_MAX_BYTES, headers=VIDEO_HEADERS)
     info = parse_youtube_page(html)
-    transcript = ""
-    if info["captionUrl"]:
+    transcript = fetch_transcript_text(video_id, language)
+    if not transcript and info["captionUrl"]:
         try:
             _, xml = fetch_text(
                 info["captionUrl"],
@@ -244,6 +276,36 @@ def fetch_social(url: str) -> dict:
     if len(info["caption"]) < MIN_CAPTION_CHARS:
         raise ImportError_(SOCIAL_BLOCKED)
     return {"url": url, **info}
+
+
+# ---------- recipe links in captions ----------
+
+_LINK = re.compile(r"https?://[^\s<>\"')\]]+", re.I)
+# Links that never lead to a recipe page: video and social sites, shops, link-in-bio pages.
+_NOT_RECIPE_HOSTS = (
+    "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "fb.watch", "fb.com",
+    "twitter.com", "x.com", "threads.net", "pinterest.com", "pin.it", "snapchat.com", "spotify.com",
+    "apple.com", "amazon.", "amzn.", "patreon.com", "linktr.ee", "beacons.ai", "discord.gg",
+    "discord.com", "twitch.tv", "paypal.", "ko-fi.com", "buymeacoffee.com", "gofundme.com",
+    "shopmy.us", "liketk.it", "ltk.app", "etsy.com", "ebay.",
+)
+MAX_RECIPE_LINKS = 3
+
+
+def recipe_links(text: str) -> list[str]:
+    """Links in a caption or description that might lead to the full recipe, in order, at most
+    MAX_RECIPE_LINKS. Each is then fetched like any recipe link (same SSRF guard)."""
+    out: list[str] = []
+    for raw in _LINK.findall(text or ""):
+        link = raw.rstrip(".,;:!?*")
+        host = _host(link).removeprefix("www.")
+        if not host or any(host == h or host.endswith("." + h) or (h.endswith(".") and h in host) for h in _NOT_RECIPE_HOSTS):
+            continue
+        if link not in out:
+            out.append(link)
+        if len(out) == MAX_RECIPE_LINKS:
+            break
+    return out
 
 
 # ---------- text for the AI step ----------

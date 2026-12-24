@@ -90,6 +90,16 @@ AI_DAILY_LIMIT=20              # optional: imports per account per day (0 = no l
 MISTRAL_API_KEY=...            # optional: backup AI, free key from https://console.mistral.ai
 ```
 
+Video links: a recipe page linked in the caption or description is read first, with no AI.
+Then the video's text (YouTube captions through youtube-transcript-api, the description, or a
+social post's caption) goes to the admin's text model (default gemini-3.5-flash-lite). Only for
+a public YouTube video whose text holds no recipe does the admin's watch model (default
+gemini-3.8-flash) watch the video itself, at low resolution. YouTube often blocks cloud
+servers from captions; the description and watching still work. TikTok, Instagram and Facebook
+videos are never downloaded: their caption is read, and people can upload the video instead
+(`POST /api/recipes/import-video-file`, size and length limits on the admin page) or share it
+to the installed app (Web Share Target in `public/manifest.webmanifest` and `public/sw.js`).
+
 Without the key those imports answer 503 and the ordinary recipe-link import keeps working.
 Each import is one API call billed to that key. A busy answer (429 or 5xx) gets a 503 with
 `nextAttempt`/`retryAfter`; the app shows "trying again" and calls back with `?attempt=N`:

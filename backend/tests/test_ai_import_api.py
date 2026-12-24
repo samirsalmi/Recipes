@@ -174,7 +174,7 @@ def test_busy_import_tells_the_app_which_try_is_next(client, register, ai_key, m
     assert res.status_code == 503
     assert res.json() == {
         "detail": "The AI is busy, try again in a minute", "nextAttempt": 3, "retryAfter": 1.0,
-        "nextIsBackup": True, "nextProvider": "gemini",
+        "nextIsBackup": True, "nextProvider": "gemini", "nextStage": "text",
     }
     res = client.post("/api/recipes/import-photo?attempt=3", headers=h, files=page)
     assert res.status_code == 200
@@ -254,3 +254,134 @@ def test_backup_is_used_only_with_its_key(client, register, ai_key, monkeypatch,
     res = client.post("/api/recipes/import-photo", headers=h, files=[("files", ("p.jpg", _jpeg(), "image/jpeg"))])
     assert res.status_code == 200
     assert seen["backup"] == expected
+
+
+YT = "https://youtu.be/dQw4w9WgXcQ"
+YT_INFO = {
+    "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "title": "Lemon tart", "author": "Chef",
+    "description": "My favourite tart.", "transcript": "",
+}
+
+
+def _youtube(monkeypatch, **info):
+    monkeypatch.setattr(recipes_router, "fetch_youtube", lambda url, language="en": {**YT_INFO, **info})
+
+
+def test_caption_recipe_link_is_used_before_any_ai(client, register, ai_key, monkeypatch):
+    _youtube(monkeypatch, description="Full recipe: https://cooking.example.com/lemon-tart and my shop https://amzn.to/abc")
+    fetched = []
+
+    def fake_fetch(url):
+        fetched.append(url)
+        return url, "<html></html>"
+
+    monkeypatch.setattr(recipes_router, "fetch_html", fake_fetch)
+    monkeypatch.setattr(recipes_router, "parse_recipe_html", lambda html, url: {**DRAFT, "name": "Lemon tart from the blog"})
+    monkeypatch.setattr(recipes_router, "draft_from_text", lambda *a, **k: pytest.fail("AI should not run"))
+    res = client.post("/api/recipes/import-url", headers=register("linker"), json={"url": YT})
+    assert res.status_code == 200, res.text
+    assert res.json()["name"] == "Lemon tart from the blog"
+    assert fetched == ["https://cooking.example.com/lemon-tart"]
+
+
+def test_youtube_text_first_then_watches_when_no_recipe(client, register, ai_key, monkeypatch):
+    _youtube(monkeypatch, transcript="Hi everyone, today we cook. Mix, bake, done.")
+    calls = []
+
+    def text_draft(text, source, language, bundle, model, effort, fallback, attempt, backup=None):
+        calls.append(("text", model, attempt))
+        raise ai_draft.ImportError_(ai_draft.NO_RECIPE_VIDEO)
+
+    def watch_draft(video, source, language, bundle, model, effort, fallback, attempt):
+        calls.append(("watch", model, attempt, video.uri))
+        return DRAFT
+
+    monkeypatch.setattr(recipes_router, "draft_from_text", text_draft)
+    monkeypatch.setattr(recipes_router, "draft_from_video", watch_draft)
+    res = client.post("/api/recipes/import-url", headers=register("watcher"), json={"url": YT})
+    assert res.status_code == 200, res.text
+    assert calls == [
+        ("text", "gemini-3.5-flash-lite", 0),
+        ("watch", "gemini-3.8-flash", 0, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+    ]
+
+
+def test_youtube_without_words_is_watched_straight_away_and_busy_says_watch(client, register, ai_key, monkeypatch):
+    _youtube(monkeypatch, description="", transcript="")
+
+    def watch_draft(video, source, language, bundle, model, effort, fallback, attempt):
+        if attempt == 0:
+            raise ai_draft.AiBusy(next_attempt=1, retry_after=1.0)
+        return DRAFT
+
+    monkeypatch.setattr(recipes_router, "draft_from_text", lambda *a, **k: pytest.fail("nothing to read"))
+    monkeypatch.setattr(recipes_router, "draft_from_video", watch_draft)
+    h = register("silent")
+    res = client.post("/api/recipes/import-url", headers=h, json={"url": YT})
+    assert res.status_code == 503
+    assert res.json()["nextStage"] == "watch" and res.json()["nextAttempt"] == 1
+    res = client.post("/api/recipes/import-url?attempt=1&stage=watch", headers=h, json={"url": YT})
+    assert res.status_code == 200, res.text
+
+
+def test_watching_can_be_turned_off(client, register, db, ai_key, monkeypatch):
+    admin_h = register("boss2")
+    _make_admin(db, "boss2")
+    settings_now = client.get("/api/admin/ai-settings", headers=admin_h).json()["settings"]
+    assert client.put("/api/admin/ai-settings", headers=admin_h, json={**settings_now, "watchModel": ""}).status_code == 200
+    _youtube(monkeypatch, transcript="Some words but no recipe here at all, just chatting away.")
+    monkeypatch.setattr(recipes_router, "draft_from_text", lambda *a, **k: (_ for _ in ()).throw(ai_draft.ImportError_(ai_draft.NO_RECIPE_VIDEO)))
+    monkeypatch.setattr(recipes_router, "draft_from_video", lambda *a, **k: pytest.fail("watching is off"))
+    res = client.post("/api/recipes/import-url", headers=register("nowatch"), json={"url": YT})
+    assert res.status_code == 422 and res.json()["detail"] == "No recipe found in that video"
+    res = client.post("/api/recipes/import-video-file", headers=register("nowatch2"), files={"file": ("a.mp4", b"vid", "video/mp4")})
+    assert res.status_code == 422 and res.json()["detail"] == "Watching videos is turned off"
+
+
+def test_social_links_never_watch_the_video(client, register, ai_key, monkeypatch):
+    monkeypatch.setattr(recipes_router, "fetch_social", lambda url: {
+        "url": url, "title": "", "author": "", "site": "tiktok.com", "caption": "Lemon tart " * 10,
+    })
+    monkeypatch.setattr(recipes_router, "draft_from_text", lambda *a, **k: (_ for _ in ()).throw(ai_draft.ImportError_(ai_draft.NO_RECIPE_VIDEO)))
+    monkeypatch.setattr(recipes_router, "draft_from_video", lambda *a, **k: pytest.fail("never download social videos"))
+    res = client.post("/api/recipes/import-url", headers=register("tiktoker"), json={"url": "https://www.tiktok.com/@a/video/1"})
+    assert res.status_code == 422 and res.json()["detail"] == "No recipe found in that video"
+
+
+def test_video_file_import(client, register, db, ai_key, monkeypatch):
+    seen = {}
+
+    def watch_draft(video, source, language, bundle, model, effort, fallback, attempt):
+        seen.update(mime=video.mime_type, size=len(video.data), model=model)
+        return DRAFT
+
+    monkeypatch.setattr(recipes_router, "draft_from_video", watch_draft)
+    h = register("filmer")
+    res = client.post("/api/recipes/import-video-file", headers=h, files={"file": ("clip.mov", b"x" * 1000, "video/quicktime")})
+    assert res.status_code == 200, res.text
+    assert seen == {"mime": "video/mov", "size": 1000, "model": "gemini-3.8-flash"}
+    # Untyped upload: the file name decides.
+    res = client.post("/api/recipes/import-video-file", headers=h, files={"file": ("clip.mp4", b"x", "application/octet-stream")})
+    assert res.status_code == 200 and seen["mime"] == "video/mp4"
+    res = client.post("/api/recipes/import-video-file", headers=h, files={"file": ("notes.txt", b"x", "text/plain")})
+    assert res.status_code == 400 and res.json()["detail"] == "Unsupported video format"
+
+    admin_h = register("boss3")
+    _make_admin(db, "boss3")
+    current = client.get("/api/admin/ai-settings", headers=admin_h).json()["settings"]
+    assert client.put("/api/admin/ai-settings", headers=admin_h, json={**current, "maxVideoMb": 1}).status_code == 200
+    res = client.post("/api/recipes/import-video-file", headers=h, files={"file": ("big.mp4", b"x" * (1024 * 1024 + 1), "video/mp4")})
+    assert res.status_code == 413 and res.json()["detail"] == "Video is too large"
+
+
+def test_import_limits_follow_admin_settings(client, register, db, ai_key):
+    h = register("limits")
+    assert client.get("/api/recipes/import-limits", headers=h).json() == {
+        "maxPhotos": 5, "maxVideoMb": 50, "maxVideoSeconds": 180, "watchVideos": True,
+    }
+    admin_h = register("boss4")
+    _make_admin(db, "boss4")
+    current = client.get("/api/admin/ai-settings", headers=admin_h).json()["settings"]
+    client.put("/api/admin/ai-settings", headers=admin_h, json={**current, "watchModel": "", "maxVideoSeconds": 60})
+    limits = client.get("/api/recipes/import-limits", headers=h).json()
+    assert limits["watchVideos"] is False and limits["maxVideoSeconds"] == 60
