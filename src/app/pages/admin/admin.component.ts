@@ -4,10 +4,10 @@ import { RouterLink } from '@angular/router';
 import { IconComponent } from '../../components';
 import { TranslationKey } from '../../i18n/en';
 import { I18nService } from '../../i18n/i18n.service';
-import { AiEffort, AiImportSettings, AiModelOption } from '../../models';
+import { AiEffort, AiImportSettings, AiModelOption, AiModelTier } from '../../models';
 import { StorageService, ToastService } from '../../services';
 
-/** /admin (adminGuard): app-wide settings for the video and photo recipe import - the Claude
+/** /admin (adminGuard): app-wide settings for the video and photo recipe import - the Gemini
  *  model per import kind, effort, pages per photo import and imports per account per day.
  *  The AI key is never shown or edited here: it lives in backend/.env. */
 @Component({
@@ -78,6 +78,7 @@ export class AdminComponent implements OnInit {
 
   readonly efforts: AiEffort[] = ['low', 'medium', 'high'];
   readonly effortKeys: Record<AiEffort, TranslationKey> = { low: 'admin.effortLow', medium: 'admin.effortMedium', high: 'admin.effortHigh' };
+  private readonly tierKeys: Record<AiModelTier, TranslationKey> = { cheapest: 'admin.tierCheapest', previous: 'admin.tierPrevious', better: 'admin.tierBetter' };
   readonly form = signal<AiImportSettings | null>(null);
   readonly options = signal<AiModelOption[]>([]);
   readonly keyConfigured = signal(true);
@@ -98,7 +99,8 @@ export class AdminComponent implements OnInit {
   }
 
   optionLabel(m: AiModelOption): string {
-    return this.t('admin.modelOption', { label: m.label, input: m.inputPrice, output: m.outputPrice });
+    const key = this.tierKeys[m.tier];
+    return key ? this.t('admin.modelOption', { label: m.label, note: this.t(key) }) : m.label;
   }
 
   resetToDefaults(): void {

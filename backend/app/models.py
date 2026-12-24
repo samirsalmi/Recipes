@@ -284,7 +284,7 @@ class HouseholdActivityRow(Base):
 
 class AppSettingRow(Base):
     """App-wide settings an admin changes in the app (key -> JSON value), e.g. "ai_models":
-    which Claude model the video and photo imports use (app/ai_draft.py)."""
+    which Gemini model the video and photo imports use (app/ai_draft.py)."""
 
     __tablename__ = "app_settings"
 

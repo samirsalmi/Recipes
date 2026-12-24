@@ -12,8 +12,8 @@ class Settings(BaseSettings):
     cloudinary_api_secret: str = ""
     # Video and photo recipe import (app/ai_draft.py). Without a key those imports
     # answer 503 and the plain link import keeps working. Never commit a real key.
-    anthropic_api_key: str = ""
-    ai_model: str = "claude-haiku-5-5"  # cheapest Claude model that reads images; an admin can override it in the app
+    gemini_api_key: str = ""
+    ai_model: str = "gemini-3.8-flash"  # an admin can override it per import kind in the app
     ai_effort: str = "low"
     # Video/photo imports each account may run per day (0 = no limit). Counted per API process.
     ai_daily_limit: int = 20

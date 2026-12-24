@@ -1,4 +1,4 @@
-"""Admin-only app settings (`require_admin`) for the video and photo recipe imports: the Claude
+"""Admin-only app settings (`require_admin`) for the video and photo recipe imports: the Gemini
 model per import kind, how hard it thinks, pages per photo import and imports per account per
 day. Saved in the `app_settings` row "ai_import"; backend/.env gives the defaults. The API key
 itself stays in backend/.env: it is never returned or editable here."""

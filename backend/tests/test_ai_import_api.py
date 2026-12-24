@@ -33,11 +33,11 @@ def reset_quota():
 
 @pytest.fixture
 def ai_key(monkeypatch):
-    monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key")
 
 
 def test_video_and_photo_import_need_the_key(client, register, monkeypatch):
-    monkeypatch.setattr(settings, "anthropic_api_key", "")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
     h = register("cook")
     res = client.post("/api/recipes/import-url", headers=h, json={"url": "https://youtu.be/dQw4w9WgXcQ"})
     assert res.status_code == 503
@@ -56,7 +56,7 @@ def test_photo_import_sends_pages_in_order_with_admin_model(client, register, db
     admin_h = register("boss")
     _make_admin(db, "boss")
     res = client.put("/api/admin/ai-settings", headers=admin_h, json={
-        "videoModel": "claude-haiku-5-5", "photoModel": "claude-sonnet-5-6", "effort": "medium", "maxPhotos": 2, "dailyLimit": 5,
+        "videoModel": "gemini-3.8-flash", "photoModel": "gemini-3.5-flash-lite", "effort": "medium", "maxPhotos": 2, "dailyLimit": 5,
     })
     assert res.status_code == 200, res.text
 
@@ -65,7 +65,7 @@ def test_photo_import_sends_pages_in_order_with_admin_model(client, register, db
     res = client.post("/api/recipes/import-photo", headers=h, files=pages)
     assert res.status_code == 200, res.text
     assert res.json()["name"] == "Shakshuka"
-    assert seen == {"count": 2, "model": "claude-sonnet-5-6", "effort": "medium"}
+    assert seen == {"count": 2, "model": "gemini-3.5-flash-lite", "effort": "medium"}
 
     too_many = [("files", (f"p{i}.jpg", _jpeg(), "image/jpeg")) for i in range(3)]
     res = client.post("/api/recipes/import-photo", headers=h, files=too_many)
@@ -84,7 +84,7 @@ def test_daily_limit_from_admin_settings(client, register, db, ai_key, monkeypat
     admin_h = register("boss2")
     _make_admin(db, "boss2")
     client.put("/api/admin/ai-settings", headers=admin_h, json={
-        "videoModel": "claude-haiku-5-5", "photoModel": "claude-haiku-5-5", "effort": "low", "maxPhotos": 5, "dailyLimit": 1,
+        "videoModel": "gemini-3.8-flash", "photoModel": "gemini-3.8-flash", "effort": "low", "maxPhotos": 5, "dailyLimit": 1,
     })
     h = register("limited")
     page = [("files", ("p.jpg", _jpeg(), "image/jpeg"))]
@@ -102,10 +102,10 @@ def test_admin_settings_are_admin_only_and_never_show_the_key(client, register, 
     res = client.get("/api/admin/ai-settings", headers=admin_h)
     assert res.status_code == 200
     body = res.json()
-    assert body["settings"]["photoModel"] == "claude-haiku-5-5"
+    assert body["settings"]["photoModel"] == "gemini-3.8-flash"
     assert body["keyConfigured"] is True
     assert "test-key" not in res.text
     bad = client.put("/api/admin/ai-settings", headers=admin_h, json={
-        "videoModel": "gpt-4", "photoModel": "claude-haiku-5-5", "effort": "low", "maxPhotos": 5, "dailyLimit": 20,
+        "videoModel": "gpt-4", "photoModel": "gemini-3.8-flash", "effort": "low", "maxPhotos": 5, "dailyLimit": 20,
     })
     assert bad.status_code == 422
