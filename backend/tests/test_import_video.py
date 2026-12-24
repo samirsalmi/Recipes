@@ -169,3 +169,45 @@ def test_transcript_library_text_is_joined(monkeypatch):
 
     monkeypatch.setattr(youtube_transcript_api, "YouTubeTranscriptApi", Api)
     assert import_video.fetch_transcript_text("dQw4w9WgXcQ", "fr") == "Bonjour, on prépare une tarte."
+
+
+def test_blocked_youtube_page_falls_back_to_oembed(monkeypatch):
+    from app import import_video
+    from app.import_url import ImportError_
+
+    calls = []
+
+    def fake_fetch_text(url, **kw):
+        calls.append(url)
+        if "/watch" in url:
+            raise ImportError_("The page answered with an error (429)")
+        return url, '{"title": "Lemon tart in 60 seconds", "author_name": "Chef Lina"}'
+
+    monkeypatch.setattr(import_video, "fetch_text", fake_fetch_text)
+    monkeypatch.setattr(import_video, "fetch_transcript_text", lambda video_id, language="en": "")
+    info = import_video.fetch_youtube("https://youtu.be/JidhKrTxt7Q?si=O4U8DqPMu6MD98li")
+    assert info["url"] == "https://www.youtube.com/watch?v=JidhKrTxt7Q"
+    assert (info["title"], info["author"], info["description"], info["transcript"]) == ("Lemon tart in 60 seconds", "Chef Lina", "", "")
+    assert calls[1].startswith("https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DJidhKrTxt7Q")
+
+
+def test_youtube_with_nothing_readable_still_returns_its_link(monkeypatch):
+    from app import import_video
+    from app.import_url import ImportError_
+
+    def blocked(url, **kw):
+        raise ImportError_("Couldn't load that page")
+
+    monkeypatch.setattr(import_video, "fetch_text", blocked)
+    monkeypatch.setattr(import_video, "fetch_transcript_text", lambda video_id, language="en": "")
+    info = import_video.fetch_youtube("https://www.youtube.com/shorts/JidhKrTxt7Q")
+    assert info["url"] == "https://www.youtube.com/watch?v=JidhKrTxt7Q" and info["title"] == ""
+
+
+def test_unavailable_youtube_video_still_fails(monkeypatch):
+    from app import import_video
+    from app.import_url import ImportError_
+
+    monkeypatch.setattr(import_video, "fetch_text", lambda url, **kw: (url, 'var ytInitialPlayerResponse = {"playabilityStatus": {"status": "ERROR"}};'))
+    with pytest.raises(ImportError_, match="That video isn't available"):
+        import_video.fetch_youtube("https://youtu.be/JidhKrTxt7Q")

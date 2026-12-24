@@ -23,7 +23,7 @@ import re
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 from .import_url import ImportError_, fetch_text
 
@@ -34,6 +34,7 @@ TRANSCRIPT_MAX_BYTES = 2 * 1024 * 1024
 TRANSCRIPT_MAX_CHARS = 50_000
 MIN_CAPTION_CHARS = 60
 SOCIAL_BLOCKED = "That site didn't share the video's caption"
+VIDEO_UNAVAILABLE = "That video isn't available"
 VIDEO_HEADERS = {"Accept-Language": "en-US,en;q=0.8", "Cookie": "CONSENT=YES+1"}
 
 _YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
@@ -97,7 +98,7 @@ def parse_youtube_page(html: str) -> dict:
     status = (player.get("playabilityStatus") or {}).get("status")
     details = player.get("videoDetails") or {}
     if status not in (None, "OK") and not details:
-        raise ImportError_("That video isn't available")
+        raise ImportError_(VIDEO_UNAVAILABLE)
     tracks = (((player.get("captions") or {}).get("playerCaptionsTracklistRenderer") or {}).get("captionTracks")) or []
     return {
         "title": details.get("title") or "",
@@ -148,6 +149,23 @@ def parse_transcript_xml(xml: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def youtube_oembed(watch_url: str) -> dict:
+    """Title and channel from YouTube's oEmbed endpoint, for when the watch page can't be read.
+    Empty fields if that fails too; the video can still be watched from its link."""
+    info = {"title": "", "channel": "", "description": "", "captionUrl": None}
+    try:
+        _, body = fetch_text(
+            f"https://www.youtube.com/oembed?format=json&url={quote(watch_url, safe='')}",
+            accept="application/json", allowed_types=("json",), max_bytes=64 * 1024, headers=VIDEO_HEADERS,
+        )
+        data = json.loads(body)
+        info["title"] = str(data.get("title") or "")
+        info["channel"] = str(data.get("author_name") or "")
+    except (ImportError_, ValueError, AttributeError) as err:
+        log.info("Video import: no oEmbed either (%s)", err)
+    return info
+
+
 TRANSCRIPT_LANGUAGES = ("en", "fr", "ar", "es", "it", "de", "pt")
 
 
@@ -176,8 +194,16 @@ def fetch_transcript_text(video_id: str, language: str = "en") -> str:
 def fetch_youtube(url: str, language: str = "en") -> dict:
     video_id = youtube_id(url)
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
-    _, html = fetch_text(watch_url, max_bytes=VIDEO_PAGE_MAX_BYTES, headers=VIDEO_HEADERS)
-    info = parse_youtube_page(html)
+    try:
+        _, html = fetch_text(watch_url, max_bytes=VIDEO_PAGE_MAX_BYTES, headers=VIDEO_HEADERS)
+        info = parse_youtube_page(html)
+    except ImportError_ as err:
+        if str(err) == VIDEO_UNAVAILABLE:
+            raise
+        # YouTube often answers servers with an error, a consent page or a bot check. The video
+        # can still be watched by Gemini from its link, so carry on with what oEmbed tells us.
+        log.warning("Video import: couldn't read the YouTube page (%s), using oEmbed", err)
+        info = youtube_oembed(watch_url)
     transcript = fetch_transcript_text(video_id, language)
     if not transcript and info["captionUrl"]:
         try:

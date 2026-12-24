@@ -385,3 +385,25 @@ def test_import_limits_follow_admin_settings(client, register, db, ai_key):
     client.put("/api/admin/ai-settings", headers=admin_h, json={**current, "watchModel": "", "maxVideoSeconds": 60})
     limits = client.get("/api/recipes/import-limits", headers=h).json()
     assert limits["watchVideos"] is False and limits["maxVideoSeconds"] == 60
+
+
+def test_blocked_youtube_page_is_watched_from_its_link(client, register, ai_key, monkeypatch):
+    from app import import_video
+    from app.import_url import ImportError_
+
+    def blocked(url, **kw):
+        raise ImportError_("The page answered with an error (429)")
+
+    monkeypatch.setattr(import_video, "fetch_text", blocked)
+    monkeypatch.setattr(import_video, "fetch_transcript_text", lambda video_id, language="en": "")
+    seen = {}
+
+    def watch_draft(video, source, language, bundle, model, effort, fallback, attempt):
+        seen["uri"] = video.uri
+        return DRAFT
+
+    monkeypatch.setattr(recipes_router, "draft_from_text", lambda *a, **k: pytest.fail("nothing to read"))
+    monkeypatch.setattr(recipes_router, "draft_from_video", watch_draft)
+    res = client.post("/api/recipes/import-url", headers=register("shorts"), json={"url": "https://youtu.be/JidhKrTxt7Q?si=O4U8DqPMu6MD98li"})
+    assert res.status_code == 200, res.text
+    assert seen["uri"] == "https://www.youtube.com/watch?v=JidhKrTxt7Q"

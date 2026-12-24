@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import date
 
@@ -62,6 +63,8 @@ from ..schemas import (
     RecipeUpdateIn,
 )
 from ..security import get_current_user, get_current_user_optional, require_admin
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/recipes", tags=["recipes"])
 
@@ -169,6 +172,7 @@ async def import_url(
     downloaded: only the caption their page shares is read. Nothing is saved."""
     url = body.url.strip()
     language = current_user.language or "en"
+    kind = None
     try:
         kind = video_kind(url)
         if kind is None:
@@ -229,6 +233,7 @@ async def import_url(
     except DailyLimitReached:
         raise HTTPException(status_code=429, detail=DAILY_LIMIT_REACHED)
     except ImportError_ as err:
+        log.info("Link import stopped (%s link): %s", kind or "recipe", err)
         raise HTTPException(status_code=422, detail=str(err))
 
 
