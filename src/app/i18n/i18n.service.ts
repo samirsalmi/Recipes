@@ -17,7 +17,7 @@ import {
 } from './config';
 import { DICTIONARIES, isDictionaryLoaded, loadDictionary } from './dictionaries';
 import { TranslationKey } from './en';
-import { ERROR_KEYS } from './errors';
+import { ERROR_KEYS, ERROR_PREFIXES } from './errors';
 import { UnitCode, unitCode } from './units';
 
 export type Params = Record<string, string | number>;
@@ -244,8 +244,14 @@ export class I18nService {
     const e = err as { status?: number; error?: { detail?: unknown } } | null;
     if (e?.status === 0) return this.t('err.offline');
     const detail = e?.error?.detail;
-    if (typeof detail === 'string' && ERROR_KEYS[detail]) return this.t(ERROR_KEYS[detail]);
-    if (e?.status === 422) return this.t('err.invalid');
+    if (typeof detail === 'string') {
+      const key = ERROR_KEYS[detail] ?? ERROR_PREFIXES.find(([prefix]) => detail.startsWith(prefix))?.[1];
+      if (key) return this.t(key);
+      // A server message the app has no translation for: say what failed, and keep its words
+      // so the cause isn't hidden behind "check the fields".
+      if (detail.trim()) return `${this.t(fallback)} (${detail.trim()})`;
+    }
+    if (e?.status === 422) return this.t('err.invalid'); // form validation (a list of field errors)
     return this.t(fallback);
   };
 

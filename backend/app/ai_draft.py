@@ -304,7 +304,7 @@ def _video_part(client: Any, video: VideoPart, uploaded: list):
     from google.genai import types
 
     if video.uri:
-        return types.Part(file_data=types.FileData(file_uri=video.uri, mime_type="video/*"))
+        return types.Part(file_data=types.FileData(file_uri=video.uri))  # a YouTube link needs no type
     if len(video.data or b"") <= INLINE_VIDEO_BYTES:
         return types.Part.from_bytes(data=video.data, mime_type=video.mime_type)
     try:

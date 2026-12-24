@@ -12,6 +12,16 @@ export const ERROR_KEYS: Record<string, TranslationKey> = {
   'Daily import limit reached': 'err.dailyLimit',
   'Gemini is busy, try again in a minute': 'err.aiBusy',
   'The AI is busy, try again in a minute': 'err.aiBusy',
+  "Couldn't find that website": 'err.siteNotFound',
+  "Couldn't load that page": 'err.pageLoad',
+  'No recipe data found on that page': 'err.noRecipeData',
+  'Only http and https links can be imported': 'err.badLink',
+  "That doesn't look like a web address": 'err.badLink',
+  "Links with credentials can't be imported": 'err.badLink',
+  "That address isn't allowed": 'err.badLink',
+  'That page is too large to import': 'err.pageTooLarge',
+  'Too many redirects': 'err.pageLoad',
+  "That link isn't a web page": 'err.badLink',
   'Watching videos is turned off': 'err.videoOff',
   'Video is too large': 'err.videoTooLarge',
   'Unsupported video format': 'err.videoUnsupported',
@@ -50,3 +60,8 @@ export const ERROR_KEYS: Record<string, TranslationKey> = {
   'You are already in this household': 'err.alreadyMember',
   "You're the only member - there is nothing to leave": 'err.onlyMember',
 };
+
+/** Server messages that carry a detail at the end, like "The page answered with an error (429)". */
+export const ERROR_PREFIXES: [string, TranslationKey][] = [
+  ['The page answered with an error', 'err.pageLoad'],
+];

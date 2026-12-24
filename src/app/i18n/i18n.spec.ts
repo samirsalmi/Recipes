@@ -203,6 +203,11 @@ describe('I18nService', () => {
   it('maps API errors to translated messages', () => {
     expect(i18n.apiError({ status: 409, error: { detail: 'Username already taken' } })).toBe('That username is already taken.');
     expect(i18n.apiError({ status: 0 })).toBe('No connection. Check your internet and try again.');
+    // A message with a detail at the end, and one the app has no translation for.
+    expect(i18n.apiError({ status: 422, error: { detail: 'The page answered with an error (429)' } }, 'err.importFailed'))
+      .toBe("That page couldn't be loaded right now. Try again in a moment.");
+    expect(i18n.apiError({ status: 422, error: { detail: 'Something new went wrong' } }, 'err.importFailed'))
+      .toBe('Could not import that page. (Something new went wrong)');
     i18n.apply('ar');
     expect(i18n.apiError({ status: 401, error: { detail: 'Invalid username or password' } })).toBe('اسم المستخدم أو كلمة المرور غير صحيحة.');
     expect(i18n.apiError({ status: 500 }, 'detail.couldNotDelete')).toBe('تعذّر حذف الوصفة.');

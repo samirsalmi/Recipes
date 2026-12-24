@@ -556,11 +556,27 @@ export class RecipeEditorComponent implements OnInit {
         if (!id) clearDraft();
         this.router.navigate(['/recipes', r.id]);
       },
-      error: () => {
+      error: err => {
         this.saving.set(false);
-        this.error.set(this.t('edit.saveFail'));
+        this.error.set(this.saveError(err));
       },
     });
+  }
+
+  /** Which fields the server refused (422 with FastAPI's list of field errors), by their labels
+   *  on this form, so "check the fields" names them; other errors as the server explains them. */
+  private saveError(err: unknown): string {
+    const detail = (err as { status?: number; error?: { detail?: unknown } } | null)?.error?.detail;
+    if (!Array.isArray(detail)) return this.i18n.apiError(err, 'edit.saveFail');
+    const fields = new Set<string>();
+    for (const item of detail as { loc?: (string | number)[] }[]) {
+      const loc = (item?.loc ?? []).filter(part => part !== 'body');
+      const field = String(loc[0] ?? '');
+      const label = FIELD_LABELS[field];
+      if (!label) continue;
+      fields.add(typeof loc[1] === 'number' ? this.t('edit.fieldLine', { field: this.t(label), n: loc[1] + 1 }) : this.t(label));
+    }
+    return fields.size ? this.t('edit.saveFailFields', { fields: [...fields].join(', ') }) : this.t('edit.saveFail');
   }
 
   /** New recipes autosave to this device (localStorage) so a closed tab loses nothing. */
@@ -686,6 +702,13 @@ export class RecipeEditorComponent implements OnInit {
 const DRAFT_KEY = 'mise_recipe_draft';
 /** Client-side cap on pages per photo import; the server enforces the admin's own limit. */
 const MAX_PHOTO_PAGES = 10;
+
+/** Recipe fields the server can refuse -> their labels on this form. */
+const FIELD_LABELS: Record<string, TranslationKey> = {
+  name: 'edit.name', ingredients: 'edit.ingredients', steps: 'edit.steps', description: 'edit.description',
+  servings: 'edit.servings', prepTime: 'edit.prep', cookTime: 'edit.cook', cuisine: 'edit.cuisine', tags: 'edit.tags',
+  tips: 'edit.tips', mealTypes: 'edit.mealTypes', sourceUrl: 'edit.sourceLink', source: 'edit.sourceLink',
+};
 
 /** The video's length in seconds, read from its metadata in the browser; null if unknown. */
 function videoSeconds(file: File): Promise<number | null> {
