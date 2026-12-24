@@ -74,12 +74,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(_NoRedirect)
 
 
-def fetch_html(url: str) -> tuple[str, str]:
-    """(final url, html text). Every hop is re-checked."""
+def fetch_text(
+    url: str,
+    *,
+    accept: str = "text/html,application/xhtml+xml",
+    allowed_types: tuple[str, ...] = ("html", "xml"),
+    max_bytes: int = MAX_BYTES,
+    headers: dict[str, str] | None = None,
+    not_page_message: str = "That link isn't a web page",
+) -> tuple[str, str]:
+    """(final url, decoded body). Every hop is re-checked by `check_url()`. The video importer
+    (app/import_video.py) reuses this with a larger size cap and other content types."""
     current = url
     for _ in range(MAX_REDIRECTS + 1):
         check_url(current)
-        req = urllib.request.Request(current, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
+        req = urllib.request.Request(current, headers={"User-Agent": USER_AGENT, "Accept": accept, **(headers or {})})
         try:
             resp = _opener.open(req, timeout=TIMEOUT_SECONDS)
         except urllib.error.HTTPError as err:
@@ -91,14 +100,19 @@ def fetch_html(url: str) -> tuple[str, str]:
             raise ImportError_("Couldn't load that page")
         with resp:
             content_type = resp.headers.get("Content-Type", "")
-            if "html" not in content_type and "xml" not in content_type:
-                raise ImportError_("That link isn't a web page")
-            body = resp.read(MAX_BYTES + 1)
-            if len(body) > MAX_BYTES:
+            if not any(t in content_type for t in allowed_types):
+                raise ImportError_(not_page_message)
+            body = resp.read(max_bytes + 1)
+            if len(body) > max_bytes:
                 raise ImportError_("That page is too large to import")
             charset = resp.headers.get_content_charset() or "utf-8"
             return current, body.decode(charset, errors="replace")
     raise ImportError_("Too many redirects")
+
+
+def fetch_html(url: str) -> tuple[str, str]:
+    """(final url, html text). Every hop is re-checked."""
+    return fetch_text(url)
 
 
 # ---------- parsing ----------

@@ -177,6 +177,17 @@ class ImportUrlIn(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
 
 
+class AiSettingsIn(BaseModel):
+    """PUT /api/admin/ai-settings: video/photo import settings (model ids from MODEL_OPTIONS in
+    app/ai_draft.py). The API key is never part of this: it stays in backend/.env."""
+
+    videoModel: str = Field(min_length=1, max_length=64)
+    photoModel: str = Field(min_length=1, max_length=64)
+    effort: Literal["low", "medium", "high"]
+    maxPhotos: int = Field(ge=1, le=10)
+    dailyLimit: int = Field(ge=0, le=1000)
+
+
 # ---------- content files (content/recipes/*.json), validated by app.content_import ----------
 
 

@@ -73,6 +73,32 @@ uvicorn app.main:app --reload --port 8000
 The frontend (`npm start`, http://localhost:4200) expects the API at
 `environment.apiBaseUrl` (`src/environments/environment.ts`).
 
+### Video and photo import (optional)
+
+`POST /recipes/import-url` also takes YouTube, TikTok, Instagram and Facebook video links, and
+`POST /recipes/import-photo` takes up to 5 photos of a recipe (a cookbook page, a card, a
+screenshot). Both turn the source into a draft for the add-recipe form with Claude
+(`app/ai_draft.py`); nothing is saved until the user presses Save, and drafts start private.
+Set the key in `backend/.env` (git ignores it; never commit a key):
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-...   # from https://platform.claude.com, Settings > API keys
+AI_MODEL=claude-haiku-5-5      # optional: default, the cheapest Claude model that reads images
+AI_EFFORT=low                  # optional: low (default), medium or high
+AI_DAILY_LIMIT=20              # optional: imports per account per day (0 = no limit)
+```
+
+Without them those imports answer 503 and the ordinary recipe-link import keeps working.
+Each import is one API call billed to that key. The key is only used for recipe drafts: the
+model can only answer in the draft's fields, text in a photo or video is treated as material
+and never as instructions, and anything that doesn't come back as a recipe (no recipe, fewer
+than two ingredients, no steps) is rejected with "No recipe found". Imports need a signed-in
+account and are capped per account per day (`AI_DAILY_LIMIT`, counted in memory per API
+process). Limits: YouTube captions are read when YouTube
+serves them (otherwise the title and description are used); for social video only the
+caption the page shows is read, and the audio isn't transcribed, so a post whose recipe is
+only spoken, or a page behind a login wall, fails with a message suggesting a photo instead.
+
 ### Tests
 
 ```bash
@@ -100,7 +126,9 @@ moved to PostgreSQL). Use JSONB/TIMESTAMPTZ via the `JSONType`/`TS` aliases in `
 - Recipes: `GET /recipes` (discovery: public + your own, no twists), `GET /recipes/mine`,
   `GET /recipes/{id}` (no visibility check), `POST /recipes` (only name + ingredients
   required), `PATCH /recipes/{id}`, `DELETE /recipes/{id}` (owner), `POST /recipes/{id}/twist`
-  ("copy to my recipes"), `POST /recipes/import-url` (schema.org JSON-LD draft, SSRF-guarded),
+  ("copy to my recipes"), `POST /recipes/import-url` (schema.org JSON-LD draft, SSRF-guarded; YouTube and
+  social video links go through the AI draft), `POST /recipes/import-photo` (multipart `files`,
+  up to 5 photos -> AI draft),
   `GET /recipes/{id}/twists`, `PATCH /recipes/{id}/official` (admin).
 - Images: `POST /images` (Cloudinary, stored as AVIF), `GET /images/proxy` (dev helper).
 - Household: `GET/PATCH /household`, `POST /household/invite-code`, `GET /household/invite/{code}`,

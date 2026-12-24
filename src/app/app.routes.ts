@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard, guestGuard } from './guards/auth.guard';
+import { adminGuard, authGuard, guestGuard } from './guards/auth.guard';
 
 // Route table from docs/rework-plan.md section 3. Every route lazy-loads. Public: Discover,
 // cuisine pages, recipe detail, cooking mode, credits (+ auth pages). Everything else needs
@@ -18,6 +18,7 @@ export const routes: Routes = [
   { path: 'household', loadComponent: () => import('./pages/household/household.component').then(m => m.HouseholdComponent), canActivate: [authGuard], title: 'Mise - Household' },
   { path: 'join/:code', loadComponent: () => import('./pages/join/join.component').then(m => m.JoinComponent), canActivate: [authGuard], title: 'Mise - Join a household' },
   { path: 'onboarding', loadComponent: () => import('./pages/onboarding/onboarding.component').then(m => m.OnboardingComponent), canActivate: [authGuard], title: 'Mise - Welcome' },
+  { path: 'admin', loadComponent: () => import('./pages/admin/admin.component').then(m => m.AdminComponent), canActivate: [adminGuard], title: 'Mise - Admin' },
   { path: 'credits', loadComponent: () => import('./pages/credits/credits.component').then(m => m.CreditsComponent), title: 'Mise - Credits' },
   { path: 'login', loadComponent: () => import('./pages/login/login.component').then(m => m.LoginComponent), canActivate: [guestGuard], title: 'Mise - Sign in' },
   { path: 'register', loadComponent: () => import('./pages/register/register.component').then(m => m.RegisterComponent), canActivate: [guestGuard], title: 'Mise - Create account' },
