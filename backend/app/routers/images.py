@@ -1,19 +1,30 @@
 import hashlib
+import logging
 import urllib.request
 from urllib.parse import urlparse
 
 import cloudinary.uploader
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from .. import cloudinary_client  # noqa: F401 - configures the cloudinary SDK on import
 from ..cache import cache_get_bytes, cache_set_bytes
+from ..import_photo import (
+    ALLOWED_CONTENT_TYPES,
+    MAX_UPLOAD_BYTES,
+    UNSUPPORTED,
+    UNTYPED_CONTENT_TYPES,
+    UPLOAD_EDGE,
+    normalize_image,
+)
+from ..import_url import ImportError_
 from ..models import UserRow
 from ..security import get_current_user
 
 router = APIRouter(prefix="/api/images", tags=["images"])
 
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024  # 8 MB
-ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
+STORAGE_FAILED = "Photo storage isn't working"
+logger = logging.getLogger(__name__)
 
 
 @router.get("/proxy")
@@ -48,17 +59,27 @@ def proxy_image(url: str, request: Request):
 
 @router.post("")
 async def upload_image(file: UploadFile, current_user: UserRow = Depends(get_current_user)):
-    if file.content_type not in ALLOWED_CONTENT_TYPES:
-        raise HTTPException(status_code=400, detail="Unsupported image type")
+    """A recipe photo -> Cloudinary (stored as AVIF). Phone camera photos (large JPEGs, HEIC,
+    sometimes sent with no type) are rotated upright and shrunk to UPLOAD_EDGE px first, which
+    also keeps them under Cloudinary's upload size limit."""
+    if (file.content_type or "") not in ALLOWED_CONTENT_TYPES | UNTYPED_CONTENT_TYPES:
+        raise HTTPException(status_code=400, detail=UNSUPPORTED)
 
-    contents = await file.read()
-    if len(contents) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=400, detail="Image is too large (max 8MB)")
+    contents = await file.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        jpeg = await run_in_threadpool(normalize_image, contents, UPLOAD_EDGE, 90)
+    except ImportError_ as err:
+        raise HTTPException(status_code=400, detail=str(err))
 
-    result = cloudinary.uploader.upload(
-        contents,
-        folder="recipe-manager",
-        resource_type="image",
-        format="avif",  # stored as AVIF regardless of the uploaded format
-    )
+    try:
+        result = cloudinary.uploader.upload(
+            jpeg,
+            folder="recipe-manager",
+            resource_type="image",
+            format="avif",  # stored as AVIF regardless of the uploaded format
+        )
+    except Exception:
+        # Usually missing or wrong CLOUDINARY_* settings (a wrong secret reads "Invalid Signature").
+        logger.exception("Cloudinary upload failed")
+        raise HTTPException(status_code=502, detail=STORAGE_FAILED)
     return {"url": result["secure_url"]}

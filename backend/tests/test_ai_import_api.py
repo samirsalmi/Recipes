@@ -109,3 +109,52 @@ def test_admin_settings_are_admin_only_and_never_show_the_key(client, register, 
         "videoModel": "gpt-4", "photoModel": "gemini-3.8-flash", "effort": "low", "maxPhotos": 5, "dailyLimit": 20,
     })
     assert bad.status_code == 422
+
+
+def test_steps_keep_their_part(client, register):
+    h = register("baker")
+    res = client.post("/api/recipes", headers=h, json={
+        "name": "Lemon tart",
+        "ingredients": [{"name": "flour", "group": "Crust"}, {"name": "lemon juice", "group": "Lemon cream"}],
+        "steps": [
+            {"text": "Rub the butter into the flour.", "group": "Crust"},
+            {"text": "Whisk the cream until thick.", "group": "Lemon cream"},
+            {"text": "Fill and chill."},
+        ],
+    })
+    assert res.status_code in (200, 201), res.text
+    steps = client.get(f"/api/recipes/{res.json()['id']}", headers=h).json()["steps"]
+    assert [s.get("group") for s in steps] == ["Crust", "Lemon cream", None]
+
+
+def test_recipe_photo_upload_shrinks_camera_photos(client, register, monkeypatch):
+    from app.routers import images as images_router
+
+    sent = {}
+
+    def fake_upload(data, **kwargs):
+        with Image.open(io.BytesIO(data)) as img:
+            sent.update(format=img.format, size=img.size)
+        return {"secure_url": "https://res.cloudinary.com/demo/image/upload/x.avif"}
+
+    monkeypatch.setattr(images_router.cloudinary.uploader, "upload", fake_upload)
+    h = register("photographer")
+    buf = io.BytesIO()
+    Image.new("RGB", (4000, 3000), (120, 80, 40)).save(buf, format="JPEG")
+    # a camera photo sent with no type, as some phone browsers do
+    res = client.post("/api/images", headers=h, files={"file": ("photo", buf.getvalue(), "application/octet-stream")})
+    assert res.status_code == 200, res.text
+    assert sent == {"format": "JPEG", "size": (2560, 1920)}
+
+
+def test_recipe_photo_upload_reports_storage_failure(client, register, monkeypatch):
+    from app.routers import images as images_router
+
+    def broken(*a, **k):
+        raise RuntimeError("Invalid Signature")
+
+    monkeypatch.setattr(images_router.cloudinary.uploader, "upload", broken)
+    h = register("photographer2")
+    res = client.post("/api/images", headers=h, files={"file": ("p.jpg", _jpeg(), "image/jpeg")})
+    assert res.status_code == 502
+    assert res.json()["detail"] == "Photo storage isn't working"

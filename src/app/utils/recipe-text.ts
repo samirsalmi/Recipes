@@ -20,19 +20,41 @@ export function ingredientsToText(ingredients: Ingredient[]): string {
   return lines.join('\n');
 }
 
+/** A step chunk that is only a short name ending in a colon ("Crust:") starts a group. */
+const STEP_GROUP_HEADER = /^([^.!?:\n]{1,60}):$/;
+
 /** Steps text -> step list. Blank lines separate steps; without blank lines, each line (or
- *  each "1." / "2)" numbered line) is a step. Leading numbering is stripped. Timers are not
- *  asked for: cooking mode detects them from the text. */
+ *  each "1." / "2)" numbered line) is a step. Leading numbering is stripped. A line that is
+ *  only "Name:" (e.g. "Crust:") puts the steps after it in that group, like ingredient
+ *  headers. Timers are not asked for: cooking mode detects them from the text. */
 export function textToSteps(text: string): RecipeStep[] {
   const trimmed = text.trim();
   if (!trimmed) return [];
   const chunks = /\n\s*\n/.test(trimmed) ? trimmed.split(/\n\s*\n/) : trimmed.split(/\n/);
-  return chunks
-    .map(chunk => chunk.replace(/\s*\n\s*/g, ' ').replace(/^\s*(step\s*)?\d+\s*[.):-]\s*/i, '').trim())
-    .filter(Boolean)
-    .map(text => ({ text, timerMinutes: null }));
+  const steps: RecipeStep[] = [];
+  let group: string | null = null;
+  for (const chunk of chunks) {
+    const clean = chunk.replace(/\s*\n\s*/g, ' ').replace(/^\s*(step\s*)?\d+\s*[.):-]\s*/i, '').trim();
+    if (!clean) continue;
+    const header = STEP_GROUP_HEADER.exec(clean);
+    if (header) {
+      group = header[1].trim();
+      continue;
+    }
+    steps.push(group ? { text: clean, timerMinutes: null, group } : { text: clean, timerMinutes: null });
+  }
+  return steps;
 }
 
+/** Steps back to editable text, with a "Name:" line where a group starts. */
 export function stepsToText(steps: RecipeStep[]): string {
-  return steps.map(s => s.text).join('\n\n');
+  const chunks: string[] = [];
+  let group: string | null = null;
+  for (const step of steps) {
+    const next = step.group ?? null;
+    if (next && next !== group) chunks.push(`${next}:`);
+    group = next;
+    chunks.push(step.text);
+  }
+  return chunks.join('\n\n');
 }

@@ -80,6 +80,8 @@ export interface Ingredient {
 export interface RecipeStep {
   text: string;
   timerMinutes: number | null;
+  /** The recipe part this step belongs to ("Crust", "Lemon cream"), like `Ingredient.group`. */
+  group?: string | null;
 }
 
 export interface Nutrition {

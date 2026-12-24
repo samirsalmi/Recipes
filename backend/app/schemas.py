@@ -89,6 +89,8 @@ class IngredientAisleIn(BaseModel):
 class StepIn(BaseModel):
     text: str = Field(min_length=1)
     timerMinutes: int | None = Field(default=None, ge=0)
+    # The recipe part this step belongs to ("Crust", "Lemon cream"), like Ingredient.group.
+    group: str | None = Field(default=None, max_length=80)
 
 
 class NutritionIn(BaseModel):

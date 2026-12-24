@@ -39,8 +39,11 @@ MODEL_OUTPUT = {
     "cuisine": "North African",
     "mealTypes": ["breakfast", "dinner", "brunch"],
     "tags": ["Eggs", "one-pan"],
-    "ingredientLines": ["4 eggs", "1 onion, sliced", "  ", "400 g chopped tomatoes"],
-    "steps": ["Soften the onion.", "Add the tomatoes and simmer 10 minutes.", "Crack in the eggs and cover."],
+    "parts": [{
+        "name": None,
+        "ingredients": ["4 eggs", "1 onion, sliced", "  ", "400 g chopped tomatoes", "4 eggs"],
+        "steps": ["Soften the onion.", "Add the tomatoes and simmer 10 minutes.", "Crack in the eggs and cover."],
+    }],
 }
 
 
@@ -121,7 +124,7 @@ def test_api_failures_become_a_clear_error(kwargs):
 
 
 def test_no_recipe_in_source():
-    empty = {**MODEL_OUTPUT, "isRecipe": False, "ingredientLines": [], "steps": []}
+    empty = {**MODEL_OUTPUT, "isRecipe": False, "parts": []}
     with pytest.raises(ImportError_, match=NO_RECIPE_VIDEO):
         draft_from_text("vlog", {}, "en", client_bundle=_bundle(output=empty))
     with pytest.raises(ImportError_, match=NO_RECIPE_PHOTO):
@@ -151,15 +154,15 @@ def test_prepare_photo_rejects_bad_input():
     with pytest.raises(ImportError_, match=UNREADABLE):
         prepare_photo(b"not an image")
     with pytest.raises(ImportError_, match=re.escape(TOO_LARGE)):
-        prepare_photo(b"0" * (8 * 1024 * 1024 + 1))
+        prepare_photo(b"0" * (25 * 1024 * 1024 + 1))
 
 
 def test_non_recipe_output_is_rejected():
     # e.g. a photo of other text: whatever the model put in the fields, no draft comes back
-    essay = {**MODEL_OUTPUT, "ingredientLines": ["Here is the essay you asked for: " + "x" * 300], "steps": ["..."]}
+    essay = {**MODEL_OUTPUT, "parts": [{"name": None, "ingredients": ["Here is the essay you asked for: " + "x" * 300], "steps": ["..."]}]}
     with pytest.raises(ImportError_, match=NO_RECIPE_PHOTO):
         to_draft(essay, {}, NO_RECIPE_PHOTO)
-    no_steps = {**MODEL_OUTPUT, "steps": []}
+    no_steps = {**MODEL_OUTPUT, "parts": [{"name": None, "ingredients": ["4 eggs", "1 onion"], "steps": []}]}
     with pytest.raises(ImportError_, match=NO_RECIPE_PHOTO):
         to_draft(no_steps, {}, NO_RECIPE_PHOTO)
 
@@ -191,3 +194,39 @@ def test_admin_settings_fall_back_to_defaults():
     assert picked["photoModel"] == "gemini-3.8-flash"  # unknown model ignored
     assert picked["maxPhotos"] == 8
     assert picked["dailyLimit"] == 20 and picked["effort"] == "low"  # out of range ignored
+
+
+def test_parts_become_ingredient_groups_and_step_groups():
+    tart = {**MODEL_OUTPUT, "name": "Lemon tart", "parts": [
+        {"name": "Crust", "ingredients": ["200 g flour", "100 g cold butter", "1 egg yolk"], "steps": ["Rub the butter into the flour.", "Bake blind 15 minutes at 180C."]},
+        {"name": "Lemon cream:", "ingredients": ["3 lemons, zested", "100 ml lemon juice", "3 whole eggs", "3 egg yolks"], "steps": ["Whisk everything over low heat until thick:"]},
+    ]}
+    draft = to_draft(tart, {}, NO_RECIPE_VIDEO)
+    assert draft["ingredientLines"] == [
+        "Crust:", "200 g flour", "100 g cold butter", "1 egg yolk",
+        "Lemon cream:", "3 lemons, zested", "100 ml lemon juice", "3 whole eggs", "3 egg yolks",
+    ]
+    assert draft["steps"] == [
+        "Crust:", "Rub the butter into the flour.", "Bake blind 15 minutes at 180C.",
+        "Lemon cream:", "Whisk everything over low heat until thick.",
+    ]
+
+
+def test_description_is_kept_short():
+    long = {**MODEL_OUTPUT, "description": " ".join(["word"] * 40)}
+    assert len(to_draft(long, {}, NO_RECIPE_VIDEO)["description"].split()) <= 15
+
+
+def test_duplicate_lines_in_a_part_are_dropped():
+    draft = to_draft(MODEL_OUTPUT, {}, NO_RECIPE_VIDEO)
+    assert draft["ingredientLines"] == ["4 eggs", "1 onion, sliced", "400 g chopped tomatoes"]
+
+
+def test_prepare_photo_reads_phone_heic():
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from PIL import Image
+
+    buf = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (400, 300), (10, 120, 200))).save(buf, quality=80)
+    with Image.open(io.BytesIO(prepare_photo(buf.getvalue()))) as img:
+        assert img.format == "JPEG" and img.size == (400, 300)

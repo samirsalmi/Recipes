@@ -92,7 +92,8 @@ def build_data(
         "tags": list(fields.get("tags") or []),
         "ingredients": stamp_ingredients(fields.get("ingredients") or [], household_aisles),
         "steps": [
-            {"text": s["text"], "timerMinutes": s.get("timerMinutes")} for s in (fields.get("steps") or [])
+            {"text": s["text"], "timerMinutes": s.get("timerMinutes"), **({"group": s["group"]} if s.get("group") else {})}
+            for s in (fields.get("steps") or [])
         ],
         "tips": list(fields.get("tips") or []),
         "nutrition": fields.get("nutrition"),

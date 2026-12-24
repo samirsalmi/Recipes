@@ -52,6 +52,9 @@ export function stepIngredients(stepText: string, ingredients: Ingredient[]): In
         </div>
 
         <div class="my-auto py-8">
+          @if (r.steps[index()].group) {
+            <p class="eyebrow mb-3 text-primary" dir="auto" data-qa="cook-step-group">{{ r.steps[index()].group }}</p>
+          }
           <p class="font-display text-2xl leading-snug sm:text-4xl" aria-live="polite" dir="auto">
             @for (part of parts(); track $index) {
               @if (part.timer) {
