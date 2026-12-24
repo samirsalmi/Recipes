@@ -22,6 +22,7 @@ from datetime import date
 from typing import Any
 
 from .import_url import ImportError_
+from .ingredient_merge import merge_repeated
 
 log = logging.getLogger(__name__)
 
@@ -154,7 +155,10 @@ used: "3 lemons, zested" and "100 ml lemon juice", never "3 lemons" and "100 ml 
 same ingredient appears twice, the lines must say why (for example "3 egg yolks" and "3 whole
 eggs", or the same ingredient in two different parts). Never list the same thing twice in one
 part, and never list a form that is only made from another listed line (juice from lemons that
-are already listed for juicing) as an extra purchase.
+are already listed for juicing) as an extra purchase. If one part uses the same ingredient in
+the same form more than once (for example 3 eggs at the start and 2 more later), write it once
+with the total ("5 eggs") and mention the split in the steps. The same ingredient in two
+different parts stays listed in each part with that part's amount.
 
 Steps: one action or a few closely linked actions per step, in order within the part. Mention
 times and temperatures in the step where they apply. Don't repeat the part's name in each step.
@@ -376,7 +380,8 @@ def flatten_parts(parts: Any) -> tuple[list[str], list[str]]:
     """Model parts -> the form's two text lists. With named parts, each part's ingredients and
     steps follow a "Name:" header line (the form turns ingredient headers into groups and step
     headers into step groups, see textToSteps() in the frontend's recipe-text.ts). Duplicate
-    lines inside one part are dropped."""
+    lines inside one part are dropped, and repeated ingredients in one part ("3 eggs" and
+    "2 eggs") are combined into one line ("5 eggs") by ingredient_merge.merge_repeated()."""
     if not isinstance(parts, list):
         return [], []
     cleaned = []
@@ -392,7 +397,7 @@ def flatten_parts(parts: Any) -> tuple[list[str], list[str]]:
             if len(line) <= MAX_INGREDIENT_CHARS and not line.endswith(":")
         ]
         steps = [step[:MAX_STEP_CHARS].rstrip(":") + ("." if step.endswith(":") else "") for step in _clean_list(part.get("steps"), 30)]
-        ingredients = list(dict.fromkeys(ingredients))
+        ingredients = merge_repeated(list(dict.fromkeys(ingredients)))
         if ingredients or steps:
             cleaned.append((name, ingredients, steps))
     named = len(cleaned) > 1 or any(name for name, _, _ in cleaned)
