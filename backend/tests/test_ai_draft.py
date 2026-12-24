@@ -1,4 +1,4 @@
-"""AI draft step: request shape (through the real SDK, with a fake HTTP transport), output
+"""AI draft step (Gemini): request shape through the real google-genai SDK with a fake HTTP transport, output
 clean-up and failure handling. No network and no API key needed."""
 
 import io
@@ -7,19 +7,21 @@ import re
 
 import pytest
 
-anthropic = pytest.importorskip("anthropic")
+genai = pytest.importorskip("google.genai")
 httpx2 = pytest.importorskip("httpx2")
+
+from google.genai import types  # noqa: E402
 
 from app.ai_draft import (  # noqa: E402
     AI_FAILED,
     DRAFT_SCHEMA,
     NO_RECIPE_PHOTO,
     NO_RECIPE_VIDEO,
-    draft_from_images,
     DailyLimitReached,
     SYSTEM_PROMPT,
     defaults,
     effective_settings,
+    draft_from_images,
     draft_from_text,
     to_draft,
     use_daily_quota,
@@ -42,24 +44,29 @@ MODEL_OUTPUT = {
 }
 
 
-def _bundle(output=MODEL_OUTPUT, stop_reason="end_turn", status=200, seen=None):
+def _bundle(output=MODEL_OUTPUT, finish="STOP", status=200, seen=None):
+    """A real google-genai client whose HTTP calls are answered here (no network, no key)."""
+
     def handler(request):
         if seen is not None:
             seen.append(json.loads(request.content))
-            seen.append(dict(request.headers))
+            seen.append(str(request.url))
         if status != 200:
-            return httpx2.Response(status, json={"type": "error", "error": {"type": "api_error", "message": "boom"}})
+            return httpx2.Response(status, json={"error": {"code": status, "message": "boom", "status": "INTERNAL"}})
         return httpx2.Response(200, json={
-            "id": "msg_test", "type": "message", "role": "assistant", "model": "test-model",
-            "content": [{"type": "text", "text": json.dumps(output)}],
-            "stop_reason": stop_reason, "stop_sequence": None,
-            "usage": {"input_tokens": 10, "output_tokens": 10},
+            "candidates": [{
+                "content": {"role": "model", "parts": [{"text": json.dumps(output)}]},
+                "finishReason": finish,
+            }],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 10},
         })
 
-    client = anthropic.Anthropic(
+    client = genai.Client(
         api_key="test-key",
-        max_retries=0,
-        http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(handler)),
+        http_options=types.HttpOptions(
+            httpx_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
     )
     return client, "test-model", "low"
 
@@ -68,14 +75,15 @@ def test_text_draft_request_and_result():
     seen: list = []
     source = {"title": "Kitchen Amina", "author": "Kitchen Amina", "url": "https://www.youtube.com/watch?v=x", "adaptation": "Rewritten from a video"}
     draft = draft_from_text("Video title: Shakshuka\n\nTranscript: ...", source, "fr", client_bundle=_bundle(seen=seen))
-    body, headers = seen
-    assert body["model"] == "test-model"
-    assert body["output_config"]["format"] == {"type": "json_schema", "schema": DRAFT_SCHEMA}
-    assert body["output_config"]["effort"] == "low"
-    assert body["fallbacks"] == "default"
-    assert "server-side-fallback" in headers["anthropic-beta"]
-    assert "own words" in body["system"]
-    assert "French" in body["messages"][0]["content"][0]["text"]
+    body, url = seen
+    assert "models/test-model:generateContent" in url
+    config = body["generationConfig"]
+    assert config["responseMimeType"] == "application/json"
+    assert config["responseJsonSchema"] == DRAFT_SCHEMA
+    thinking = config["thinkingConfig"]
+    assert thinking.get("thinkingLevel", thinking.get("thinking_level")) == "LOW"  # the SDK may send either spelling
+    assert "own words" in body["systemInstruction"]["parts"][0]["text"]
+    assert "French" in body["contents"][0]["parts"][0]["text"]
 
     assert draft["name"] == "Shakshuka"
     assert draft["ingredientLines"] == ["4 eggs", "1 onion, sliced", "400 g chopped tomatoes"]
@@ -90,20 +98,22 @@ def test_text_draft_request_and_result():
 def test_photo_draft_sends_pages_in_order_as_one_recipe():
     seen: list = []
     draft = draft_from_images([b"page-one", b"page-two"], "en", client_bundle=_bundle(seen=seen))
-    content = seen[0]["messages"][0]["content"]
-    assert [c["type"] for c in content] == ["image", "image", "text"]
-    assert content[0]["source"]["media_type"] == "image/jpeg"
-    assert content[0]["source"]["data"] == "cGFnZS1vbmU="  # base64 of b"page-one": order kept
-    assert "2 photos show one recipe, in page order" in content[2]["text"]
+    parts = seen[0]["contents"][0]["parts"]
+    assert [("inlineData" in p, "text" in p) for p in parts] == [(True, False), (True, False), (False, True)]
+    inline = parts[0]["inlineData"]
+    assert inline.get("mimeType", inline.get("mime_type")) == "image/jpeg"
+    assert parts[0]["inlineData"]["data"] == "cGFnZS1vbmU="  # base64 of b"page-one": order kept
+    assert "2 photos show one recipe, in page order" in parts[2]["text"]
     assert draft["source"]["title"] == ""
     assert draft["source"]["adaptation"] == "Rewritten from a photo"
     assert draft["source"]["url"] is None
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"stop_reason": "refusal"},
-    {"stop_reason": "max_tokens"},
+    {"finish": "SAFETY"},
+    {"finish": "MAX_TOKENS"},
     {"status": 500},
+    {"status": 403},
 ])
 def test_api_failures_become_a_clear_error(kwargs):
     with pytest.raises(ImportError_, match=AI_FAILED):
@@ -174,10 +184,10 @@ def test_daily_quota():
 
 def test_admin_settings_fall_back_to_defaults():
     base = defaults()
-    assert base["videoModel"] == base["photoModel"] == "claude-haiku-5-5"
+    assert base["videoModel"] == base["photoModel"] == "gemini-3.8-flash"
     assert base["maxPhotos"] == 5 and base["dailyLimit"] == 20 and base["effort"] == "low"
-    picked = effective_settings({"videoModel": "claude-sonnet-5-6", "photoModel": "gpt-x", "maxPhotos": 8, "dailyLimit": -1, "effort": "max"})
-    assert picked["videoModel"] == "claude-sonnet-5-6"
-    assert picked["photoModel"] == "claude-haiku-5-5"  # unknown model ignored
+    picked = effective_settings({"videoModel": "gemini-3.5-flash-lite", "photoModel": "gpt-x", "maxPhotos": 8, "dailyLimit": -1, "effort": "max"})
+    assert picked["videoModel"] == "gemini-3.5-flash-lite"
+    assert picked["photoModel"] == "gemini-3.8-flash"  # unknown model ignored
     assert picked["maxPhotos"] == 8
     assert picked["dailyLimit"] == 20 and picked["effort"] == "low"  # out of range ignored

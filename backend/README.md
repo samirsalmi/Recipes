@@ -77,18 +77,19 @@ The frontend (`npm start`, http://localhost:4200) expects the API at
 
 `POST /recipes/import-url` also takes YouTube, TikTok, Instagram and Facebook video links, and
 `POST /recipes/import-photo` takes up to 5 photos of a recipe (a cookbook page, a card, a
-screenshot). Both turn the source into a draft for the add-recipe form with Claude
+screenshot). Both turn the source into a draft for the add-recipe form with Google Gemini
 (`app/ai_draft.py`); nothing is saved until the user presses Save, and drafts start private.
-Set the key in `backend/.env` (git ignores it; never commit a key):
+Set the key in `backend/.env` (git ignores it; never commit a key). The Google SDK needs
+Python 3.11 or newer.
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-...   # from https://platform.claude.com, Settings > API keys
-AI_MODEL=claude-haiku-5-5      # optional: default, the cheapest Claude model that reads images
+GEMINI_API_KEY=...             # from https://aistudio.google.com/apikey
+AI_MODEL=gemini-3.8-flash      # optional: default model (an admin can change it in the app)
 AI_EFFORT=low                  # optional: low (default), medium or high
 AI_DAILY_LIMIT=20              # optional: imports per account per day (0 = no limit)
 ```
 
-Without them those imports answer 503 and the ordinary recipe-link import keeps working.
+Without the key those imports answer 503 and the ordinary recipe-link import keeps working.
 Each import is one API call billed to that key. The key is only used for recipe drafts: the
 model can only answer in the draft's fields, text in a photo or video is treated as material
 and never as instructions, and anything that doesn't come back as a recipe (no recipe, fewer

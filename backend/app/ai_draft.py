@@ -1,13 +1,13 @@
 """Turn source text (a video's transcript, description or caption) or photos of a cookbook
-page into a draft for the add-recipe form, with Claude.
+page into a draft for the add-recipe form, with Google Gemini (google-genai SDK).
 
 The output has the same shape as `parse_recipe_html()` in app/import_url.py, so the frontend's
 `applyDraft()` fills the form the same way and nothing is saved until the user presses Save.
 The model is told to write the ingredient list and the method in its own words rather than
 copying the source.
 
-Configuration (backend/.env, never committed): `ANTHROPIC_API_KEY`, plus the optional `AI_MODEL`
-(default claude-haiku-5-5, the cheapest Claude model that reads images), `AI_EFFORT` (default
+Configuration (backend/.env, never committed): `GEMINI_API_KEY`, plus the optional `AI_MODEL`
+(default gemini-3.8-flash), `AI_EFFORT` (default
 "low") and `AI_DAILY_LIMIT`. Those are defaults: an admin changes the model per import kind, the
 effort, the pages per photo import and the daily limit in the app (Admin page, stored in the
 `app_settings` row "ai_import", see `effective_settings()`). Without the key,
@@ -33,26 +33,26 @@ DAILY_LIMIT_REACHED = "Daily import limit reached"
 
 MAX_SOURCE_CHARS = 60_000
 MAX_TOKENS = 16_000
-TIMEOUT_SECONDS = 120
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
+TIMEOUT_MS = 120_000
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner", "dessert", "snack", "side", "drink"]
 LANGUAGES = {"en": "English", "fr": "French", "ar": "Arabic"}
 
 
-# Models an admin can pick in the app (GET/PUT /api/admin/ai-settings). All of them read
-# images. Prices are USD per million input / output tokens (platform.claude.com, Dec 2026).
+# Models an admin can pick in the app (GET/PUT /api/admin/ai-settings): stable Gemini models
+# that read images and support structured output (ai.google.dev/gemini-api/docs/models).
+# The first one is the default. Check ai.google.dev/gemini-api/docs/pricing for prices.
 MODEL_OPTIONS = [
-    {"id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "note": "Cheapest, fast", "inputPrice": 0.10, "outputPrice": 0.50},
-    {"id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6", "note": "Better with messy handwriting", "inputPrice": 2.00, "outputPrice": 10.00},
-    {"id": "claude-opus-5-6", "label": "Claude Opus 5.6", "note": "Most careful, most expensive", "inputPrice": 4.00, "outputPrice": 20.00},
+    {"id": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "tier": "better"},
+    {"id": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite", "tier": "cheapest"},
+    {"id": "gemini-3.1-flash-lite", "label": "Gemini 3.1 Flash-Lite", "tier": "previous"},
 ]
 MODEL_IDS = {m["id"] for m in MODEL_OPTIONS}
 SETTINGS_KEY = "ai_import"
 
 
 class AiNotConfigured(Exception):
-    """ANTHROPIC_API_KEY or AI_MODEL is missing (endpoint answers 503)."""
+    """GEMINI_API_KEY is missing (endpoint answers 503)."""
 
 
 class DailyLimitReached(Exception):
@@ -134,11 +134,11 @@ Never invent ingredients the source doesn't support."""
 def ai_configured() -> bool:
     from .config import settings
 
-    return bool(settings.anthropic_api_key)
+    return bool(settings.gemini_api_key)
 
 
 def default_model() -> str:
-    """AI_MODEL from backend/.env (default claude-haiku-5-5)."""
+    """AI_MODEL from backend/.env (default gemini-3.8-flash)."""
     from .config import settings
 
     return settings.ai_model if settings.ai_model in MODEL_IDS else MODEL_OPTIONS[0]["id"]
@@ -192,49 +192,53 @@ def import_settings(db: Any = None) -> dict:
 def _client(model: str | None = None, effort: str | None = None):
     from .config import settings
 
-    if not settings.anthropic_api_key:
+    if not settings.gemini_api_key:
         raise AiNotConfigured()
-    import anthropic
+    from google import genai
+    from google.genai import types
 
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key, timeout=TIMEOUT_SECONDS)
+    client = genai.Client(api_key=settings.gemini_api_key, http_options=types.HttpOptions(timeout=TIMEOUT_MS))
     return client, model or default_model(), effort or defaults()["effort"]
 
 
-def _request(client: Any, model: str, effort: str, content: list[dict]) -> dict:
-    """One structured-output call. Returns the parsed JSON or raises ImportError_."""
-    import anthropic
+def _request(client: Any, model: str, effort: str, parts: list) -> dict:
+    """One structured-output call. `parts` holds text (str) and JPEG images (bytes), in order.
+    Returns the parsed JSON or raises ImportError_."""
+    from google.genai import errors, types
 
-    output_config: dict[str, Any] = {"format": {"type": "json_schema", "schema": DRAFT_SCHEMA}}
-    if effort:
-        output_config["effort"] = effort
+    contents = [
+        types.Part.from_bytes(data=p, mime_type="image/jpeg") if isinstance(p, bytes) else types.Part.from_text(text=p)
+        for p in parts
+    ]
+    config = types.GenerateContentConfig(
+        system_instruction=SYSTEM_PROMPT,
+        response_mime_type="application/json",
+        response_json_schema=DRAFT_SCHEMA,
+        max_output_tokens=MAX_TOKENS,
+        thinking_config=types.ThinkingConfig(thinking_level=(effort or "low").upper()),
+    )
     try:
-        response = client.beta.messages.create(
-            model=model,
-            max_tokens=MAX_TOKENS,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": content}],
-            output_config=output_config,
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
-        )
-    except anthropic.AuthenticationError:
-        log.error("AI import: the Anthropic API key was rejected")
+        response = client.models.generate_content(model=model, contents=contents, config=config)
+    except errors.ClientError as err:
+        # 400 bad request, 401/403 key rejected, 404 unknown model, 429 quota
+        log.error("AI import: Gemini refused the request (%s)", getattr(err, "code", "?"))
         raise ImportError_(AI_FAILED)
-    except anthropic.APIStatusError as err:
-        log.warning("AI import: API error %s", err.status_code)
+    except errors.APIError as err:
+        log.warning("AI import: Gemini error %s", getattr(err, "code", "?"))
         raise ImportError_(AI_FAILED)
-    except anthropic.APIConnectionError:
-        log.warning("AI import: could not reach the API")
+    except Exception:  # network failures from the HTTP layer
+        log.warning("AI import: could not reach Gemini", exc_info=True)
         raise ImportError_(AI_FAILED)
 
-    if response.stop_reason != "end_turn":
-        # refusal, max_tokens, schema_enforcement_failed: no usable draft
-        log.warning("AI import: stopped with %s", response.stop_reason)
+    candidates = response.candidates or []
+    finish = candidates[0].finish_reason if candidates else None
+    if not candidates or finish not in (types.FinishReason.STOP, None):
+        # blocked prompt, safety stop, max tokens...: no usable draft
+        log.warning("AI import: stopped with %s", finish or getattr(response, "prompt_feedback", None))
         raise ImportError_(AI_FAILED)
-    text = next((b.text for b in reversed(response.content) if b.type == "text"), "")
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
+        data = json.loads(response.text or "")
+    except (json.JSONDecodeError, ValueError):
         raise ImportError_(AI_FAILED)
     if not isinstance(data, dict):
         raise ImportError_(AI_FAILED)
@@ -308,11 +312,8 @@ def draft_from_text(
     """A video's text (title, description, transcript or caption) -> recipe draft."""
     client, model, effort = client_bundle or _client(model, effort)
     text = source_text.strip()[:MAX_SOURCE_CHARS]
-    content = [{
-        "type": "text",
-        "text": f"{_language_line(language)}\n\n<source>\n{text}\n</source>",
-    }]
-    return to_draft(_request(client, model, effort, content), source, NO_RECIPE_VIDEO)
+    parts: list = [f"{_language_line(language)}\n\n<source>\n{text}\n</source>"]
+    return to_draft(_request(client, model, effort, parts), source, NO_RECIPE_VIDEO)
 
 
 def draft_from_images(
@@ -322,19 +323,10 @@ def draft_from_images(
     """JPEG photos of one recipe, in the order the user added them (a recipe can run over
     several pages) -> one combined recipe draft."""
     client, model, effort = client_bundle or _client(model, effort)
-    content: list[dict] = [
-        {
-            "type": "image",
-            "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.standard_b64encode(img).decode("ascii")},
-        }
-        for img in images
-    ]
-    content.append({
-        "type": "text",
-        "text": (
-            f"These {len(images)} photos show one recipe, in page order. Combine them into a single draft."
-            if len(images) > 1 else "This photo shows one recipe."
-        ) + f" {_language_line(language)}",
-    })
+    parts: list = list(images)
+    parts.append((
+        f"These {len(images)} photos show one recipe, in page order. Combine them into a single draft."
+        if len(images) > 1 else "This photo shows one recipe."
+    ) + f" {_language_line(language)}")
     source = {"title": "", "adaptation": "Rewritten from a photo"}
-    return to_draft(_request(client, model, effort, content), source, NO_RECIPE_PHOTO)
+    return to_draft(_request(client, model, effort, parts), source, NO_RECIPE_PHOTO)

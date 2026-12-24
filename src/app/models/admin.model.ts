@@ -10,12 +10,14 @@ export interface AiImportSettings {
   dailyLimit: number;
 }
 
+/** cheapest: the default; previous: an older model of the same kind; better: reads hard pages
+ *  better but costs more per import. */
+export type AiModelTier = 'cheapest' | 'previous' | 'better';
+
 export interface AiModelOption {
   id: string;
   label: string;
-  note: string;
-  inputPrice: number;
-  outputPrice: number;
+  tier: AiModelTier;
 }
 
 export interface AiSettingsResponse {

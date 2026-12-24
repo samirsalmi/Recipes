@@ -65,7 +65,7 @@ table and every screen are built (phase 3). Visual QA: `npm run qa:shots` (`scri
 - `src/app/models/groceries.model.ts` - `GroceryList`, `GroceryItem` (`state`, `moreNeeded`, `staple`, `isNew`, `parts`, `sources`), `GroceryPart` (`have`, `haveAmount`), `AtHomeEntry`, `PantryState`, `GrocerySource`, `GroceryExtra`, `OptionalExtra`, `GroceryTrip`, `GroceryState`, `FavoriteEntry`.
 - `src/app/models/collection.model.ts` - `Collection` (Cookbook collections tab).
 - `src/app/models/user.model.ts` - `User`, `AuthResponse`.
-- `src/app/models/admin.model.ts` - `AiImportSettings`, `AiModelOption`, `AiSettingsResponse`, `AiEffort` (admin import settings).
+- `src/app/models/admin.model.ts` - `AiImportSettings`, `AiModelOption`, `AiModelTier`, `AiSettingsResponse`, `AiEffort` (admin import settings).
 
 ### Services (barrel `src/app/services/index.ts`)
 - `src/app/services/storage.service.ts` - the HTTP layer: generic `get()`/`set()`/`remove()` over /api/storage (notes, recent views, collections); recipes (`getRecipes()`, `getRecipeById()`, `createRecipe()`, `updateRecipe()`, `deleteRecipe()`, `copyRecipe()`, `importRecipeFromUrl()`, `importRecipeFromPhotos()`, `checkIngredients()`, `suggestIngredients()`, `rememberIngredientAisle()`, `uploadImage()`); favorites; household (`getHousehold()`, `joinHousehold()`, `getActivity()`...); plan (`getPlan()`, `addPlanEntry()`, `updatePlanEntry()`, `copyWeek()`, `fillSuggestions()`, `getCookedStats()`); groceries (`getGroceries()`, `markGroceryItem()`, `unmarkGroceryItem()`, `setStaplePromoted()`, `addGroceryExtra()`, `startNewShop()`, `getGroceryShareText()`, `markGroceriesSeen()`); admin (`getAiSettings()`, `updateAiSettings()`).
