@@ -224,6 +224,42 @@ def test_duplicate_lines_in_a_part_are_dropped():
     assert draft["ingredientLines"] == ["4 eggs", "1 onion, sliced", "400 g chopped tomatoes"]
 
 
+def test_repeated_ingredient_in_one_part_is_combined():
+    tart = {**MODEL_OUTPUT, "parts": [
+        {"name": "Crust", "ingredients": ["200 g flour", "2 eggs", "100 g butter"], "steps": ["Mix and bake."]},
+        {"name": "Lemon cream", "ingredients": ["3 Egg", "100 ml lemon juice", "2 Egg", "3 egg yolks"], "steps": ["Whisk over low heat."]},
+    ]}
+    draft = to_draft(tart, {}, NO_RECIPE_VIDEO)
+    assert draft["ingredientLines"] == [
+        "Crust:", "200 g flour", "2 eggs", "100 g butter",
+        "Lemon cream:", "5 Eggs", "100 ml lemon juice", "3 egg yolks",
+    ]
+
+
+@pytest.mark.parametrize(("lines", "expected"), [
+    (["3 eggs", "2 egg"], ["5 eggs"]),
+    (["200 g flour", "0.5 kg flour"], ["700 g flour"]),
+    (["10 cl cream", "200 ml cream"], ["30 cl cream"]),
+    (["1/2 cup milk", "1 1/2 cups milk"], ["2 cups milk"]),
+    (["½ tsp salt", "1 tsp salt"], ["1 1/2 tsp salt"]),
+    (["1 clove garlic", "2 clove garlic"], ["3 cloves garlic"]),
+    (["1 tomato", "2 tomato"], ["3 tomatoes"]),
+    (["3 œufs", "2 œufs"], ["5 œufs"]),
+    # Different forms, notes or units of another kind stay apart.
+    (["3 egg yolks", "3 whole eggs"], ["3 egg yolks", "3 whole eggs"]),
+    (["1 lemon, zested", "1 lemon, juiced"], ["1 lemon, zested", "1 lemon, juiced"]),
+    (["1 tbsp sugar", "1 tsp sugar"], ["1 tbsp sugar", "1 tsp sugar"]),
+    (["100 g sugar", "100 ml sugar"], ["100 g sugar", "100 ml sugar"]),
+    # Lines without a clear amount are never touched.
+    (["2-3 eggs", "2 eggs", "salt", "salt"], ["2-3 eggs", "2 eggs", "salt", "salt"]),
+    (["2 x 400 g tomatoes", "1 tomato"], ["2 x 400 g tomatoes", "1 tomato"]),
+])
+def test_merge_repeated(lines, expected):
+    from app.ingredient_merge import merge_repeated
+
+    assert merge_repeated(lines) == expected
+
+
 def test_prepare_photo_reads_phone_heic():
     pillow_heif = pytest.importorskip("pillow_heif")
     from PIL import Image
