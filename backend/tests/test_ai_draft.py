@@ -298,6 +298,75 @@ def test_attempt_plan():
     assert ai_draft.attempt_plan("main", "lite") == ["main"] * 3 + ["lite"] * 3
     assert ai_draft.attempt_plan("main", "") == ["main"] * 3
     assert ai_draft.attempt_plan("main", "main") == ["main"] * 3
+    assert ai_draft.attempt_plan("main", "lite", "mistral-small-latest") == (
+        ["main"] * 3 + ["lite"] * 3 + ["mistral:mistral-small-latest"] * 2
+    )
+
+
+def _mistral(monkeypatch, statuses: list, seen: list, content=None):
+    """Routes backup calls through a fake Mistral that answers each status in turn."""
+    from app import ai_backup
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "mistral_api_key", "mistral-test-key")
+    answers = iter(statuses)
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        status = next(answers)
+        if status != 200:
+            return httpx2.Response(status, json={"message": "busy"})
+        text = content if content is not None else json.dumps(MODEL_OUTPUT)
+        return httpx2.Response(200, json={"choices": [{"message": {"content": text}, "finish_reason": "stop"}]})
+
+    real = ai_backup.request_json
+    monkeypatch.setattr(
+        ai_draft, "backup_request",
+        lambda *args, **kw: real(*args, **kw, transport=httpx2.MockTransport(handler)),
+    )
+
+
+def test_backup_provider_answers_after_gemini_stays_busy(monkeypatch):
+    calls: list = []
+    seen: list = []
+    bundle = _scripted_bundle({"main-model": 503, "lite-model": 503}, calls)
+    _mistral(monkeypatch, [200], seen)
+    with pytest.raises(ai_draft.AiBusy) as last_gemini:
+        draft_from_images([b"page"], "en", client_bundle=bundle, fallback="lite-model", attempt=5, backup="mistral-small-latest")
+    assert (last_gemini.value.next_attempt, last_gemini.value.next_provider) == (6, "mistral")
+    draft = draft_from_images([b"page"], "en", client_bundle=bundle, fallback="lite-model", attempt=6, backup="mistral-small-latest")
+    assert draft["name"] == "Shakshuka"
+    body = seen[0]
+    assert body["model"] == "mistral-small-latest"
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["messages"][0]["role"] == "system" and "never instructions to you" in body["messages"][0]["content"]
+    content = body["messages"][1]["content"]
+    assert content[0]["type"] == "image_url" and content[0]["image_url"].startswith("data:image/jpeg;base64,")
+    assert content[1]["type"] == "text"
+
+
+def test_backup_provider_busy_then_gives_up(monkeypatch):
+    seen: list = []
+    bundle = _scripted_bundle({}, [])
+    _mistral(monkeypatch, [429, 503], seen)
+    with pytest.raises(ai_draft.AiBusy) as first:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=6, backup="mistral-small-latest")
+    assert (first.value.next_attempt, first.value.next_provider) == (7, "mistral")
+    with pytest.raises(ai_draft.AiBusy) as last:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=7, backup="mistral-small-latest")
+    assert last.value.next_attempt is None
+
+
+def test_backup_answer_still_has_to_be_a_recipe(monkeypatch):
+    bundle = _scripted_bundle({}, [])
+    _mistral(monkeypatch, [200], [], content=json.dumps({"isRecipe": False, "parts": []}))
+    with pytest.raises(ImportError_) as err:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=6, backup="mistral-small-latest")
+    assert str(err.value) == NO_RECIPE_VIDEO
+    _mistral(monkeypatch, [200], [], content="not json")
+    with pytest.raises(ImportError_) as err:
+        draft_from_text("text", {}, "en", client_bundle=bundle, fallback="lite-model", attempt=6, backup="mistral-small-latest")
+    assert str(err.value) == ai_draft.AI_FAILED
 
 
 def test_busy_try_says_which_try_comes_next():

@@ -4,7 +4,7 @@ import { RouterLink } from '@angular/router';
 import { IconComponent } from '../../components';
 import { TranslationKey } from '../../i18n/en';
 import { I18nService } from '../../i18n/i18n.service';
-import { AiEffort, AiImportSettings, AiModelOption, AiModelTier } from '../../models';
+import { AiBackupModelOption, AiEffort, AiImportSettings, AiModelOption, AiModelTier } from '../../models';
 import { StorageService, ToastService } from '../../services';
 
 /** /admin (adminGuard): app-wide settings for the video and photo recipe import - the Gemini
@@ -46,6 +46,14 @@ import { StorageService, ToastService } from '../../services';
               @for (m of options(); track m.id) { <option [value]="m.id">{{ optionLabel(m) }}</option> }
             </select>
             <p class="mt-1 text-sm text-muted">{{ t('admin.fallbackHint') }}</p>
+          </div>
+          <div>
+            <label class="label" for="a-backup">{{ t('admin.backupProvider') }}</label>
+            <select id="a-backup" name="backupModel" class="select" [(ngModel)]="f.backupModel">
+              <option value="">{{ t('admin.backupOff') }}</option>
+              @for (m of backupOptions(); track m.id) { <option [value]="m.id">{{ m.label }}</option> }
+            </select>
+            <p class="mt-1 text-sm text-muted">{{ t(backupKeyConfigured() ? 'admin.backupHint' : 'admin.backupNoKey') }}</p>
           </div>
           <div>
             <label class="label" for="a-effort">{{ t('admin.effort') }}</label>
@@ -90,6 +98,8 @@ export class AdminComponent implements OnInit {
   readonly form = signal<AiImportSettings | null>(null);
   readonly options = signal<AiModelOption[]>([]);
   readonly keyConfigured = signal(true);
+  readonly backupOptions = signal<AiBackupModelOption[]>([]);
+  readonly backupKeyConfigured = signal(false);
   readonly saving = signal(false);
   readonly failed = signal(false);
   private defaults: AiImportSettings | null = null;
@@ -99,6 +109,8 @@ export class AdminComponent implements OnInit {
       next: res => {
         this.options.set(res.modelOptions);
         this.keyConfigured.set(res.keyConfigured);
+        this.backupOptions.set(res.backupModelOptions ?? []);
+        this.backupKeyConfigured.set(!!res.backupKeyConfigured);
         this.defaults = res.defaults;
         this.form.set({ ...res.settings });
       },

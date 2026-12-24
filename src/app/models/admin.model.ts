@@ -8,6 +8,8 @@ export interface AiImportSettings {
   /** Model tried when the chosen one stays busy; '' = none. */
   fallbackModel: string;
   effort: AiEffort;
+  /** Backup provider's model (Mistral), tried after Gemini stays busy; '' = off. */
+  backupModel: string;
   maxPhotos: number;
   dailyLimit: number;
 }
@@ -22,9 +24,17 @@ export interface AiModelOption {
   tier: AiModelTier;
 }
 
+export interface AiBackupModelOption {
+  id: string;
+  label: string;
+}
+
 export interface AiSettingsResponse {
   settings: AiImportSettings;
   defaults: AiImportSettings;
   modelOptions: AiModelOption[];
   keyConfigured: boolean;
+  backupModelOptions: AiBackupModelOption[];
+  /** MISTRAL_API_KEY is set on the server (the backup is skipped without it). */
+  backupKeyConfigured: boolean;
 }

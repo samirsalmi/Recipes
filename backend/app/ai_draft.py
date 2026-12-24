@@ -23,12 +23,15 @@ from typing import Any
 
 from .import_url import ImportError_
 from .ingredient_merge import merge_repeated
+from .ai_backup import (
+    BACKUP_MODEL_IDS, DEFAULT_BACKUP_MODEL, BackupBusy, BackupFailed, backup_configured, request_json as backup_request,
+)
 
 log = logging.getLogger(__name__)
 
 NOT_CONFIGURED = "Video and photo import isn't set up yet"
 AI_FAILED = "Couldn't make a recipe draft right now"
-AI_BUSY = "Gemini is busy, try again in a minute"
+AI_BUSY = "The AI is busy, try again in a minute"
 NO_RECIPE_VIDEO = "No recipe found in that video"
 NO_RECIPE_PHOTO = "No recipe found in that photo"
 DAILY_LIMIT_REACHED = "Daily import limit reached"
@@ -42,6 +45,10 @@ TIMEOUT_MS = 120_000
 ATTEMPTS_PER_MODEL = 3
 RETRY_PAUSES = (1.0, 3.0)
 SWITCH_PAUSE = 1.0
+# After Gemini (and its fallback model) stayed busy, the backup provider gets this many tries.
+BACKUP_ATTEMPTS = 2
+BACKUP_PREFIX = "mistral:"
+MAX_ATTEMPTS = ATTEMPTS_PER_MODEL * 2 + BACKUP_ATTEMPTS
 DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
 MEAL_TYPES = ["breakfast", "lunch", "dinner", "dessert", "snack", "side", "drink"]
@@ -94,7 +101,7 @@ def use_attempt_quota(user_id: int | str, daily_limit: int, today: date | None =
     API without end: up to a full set of tries for each allowed import."""
     if daily_limit <= 0:
         return
-    use_daily_quota(f"attempts:{user_id}", (daily_limit + 1) * ATTEMPTS_PER_MODEL * 2, today)
+    use_daily_quota(f"attempts:{user_id}", (daily_limit + 1) * MAX_ATTEMPTS, today)
 
 
 _nullable_int = {"type": ["integer", "null"]}
@@ -208,6 +215,8 @@ def defaults() -> dict:
         # "" = no fallback model
         "fallbackModel": DEFAULT_FALLBACK_MODEL if DEFAULT_FALLBACK_MODEL != default_model() else "",
         "effort": settings.ai_effort if settings.ai_effort in EFFORTS else "low",
+        # Backup provider model ("" = off). Used only when MISTRAL_API_KEY is set.
+        "backupModel": DEFAULT_BACKUP_MODEL,
         "maxPhotos": MAX_PHOTOS,
         "dailyLimit": max(0, settings.ai_daily_limit),
     }
@@ -223,6 +232,8 @@ def effective_settings(stored: dict | None) -> dict:
             out[kind] = stored[kind]
     if stored.get("fallbackModel") in MODEL_IDS or stored.get("fallbackModel") == "":
         out["fallbackModel"] = stored["fallbackModel"]
+    if stored.get("backupModel") in BACKUP_MODEL_IDS or stored.get("backupModel") == "":
+        out["backupModel"] = stored["backupModel"]
     if stored.get("effort") in EFFORTS:
         out["effort"] = stored["effort"]
     if isinstance(stored.get("maxPhotos"), int) and 1 <= stored["maxPhotos"] <= MAX_PHOTOS_CEILING:
@@ -259,21 +270,34 @@ class _Busy(Exception):
 
 class AiBusy(ImportError_):
     """This try was busy. `next_attempt` is the try to ask for next (None: all tries used),
-    after `retry_after` seconds; `next_is_backup` says whether it uses the backup model."""
+    after `retry_after` seconds; `next_is_backup` says whether it uses a backup (Gemini's
+    fallback model or the backup provider) and `next_provider` which provider answers it."""
 
-    def __init__(self, next_attempt: int | None = None, retry_after: float = 0.0, next_is_backup: bool = False):
+    def __init__(
+        self, next_attempt: int | None = None, retry_after: float = 0.0, next_is_backup: bool = False,
+        next_provider: str = "gemini",
+    ):
         super().__init__(AI_BUSY)
         self.next_attempt = next_attempt
         self.retry_after = retry_after
         self.next_is_backup = next_is_backup
+        self.next_provider = next_provider
 
 
-def attempt_plan(model: str, fallback: str | None) -> list[str]:
-    """The model for each try, in order: the chosen model, then the backup model if any."""
+def attempt_plan(model: str, fallback: str | None, backup: str | None = None) -> list[str]:
+    """The model for each try, in order: the chosen Gemini model, then Gemini's fallback model
+    if any, then the backup provider's model (written "mistral:<model>") if any."""
     plan = [model] * ATTEMPTS_PER_MODEL
     if fallback and fallback != model:
         plan += [fallback] * ATTEMPTS_PER_MODEL
+    if backup:
+        plan += [BACKUP_PREFIX + backup] * BACKUP_ATTEMPTS
     return plan
+
+
+def backup_model_for(conf: dict) -> str | None:
+    """The backup provider's model for an import, or None when it is off or has no key."""
+    return conf.get("backupModel") or None if backup_configured() else None
 
 
 def _busy_after(attempt: int, plan: list[str]) -> AiBusy:
@@ -282,7 +306,10 @@ def _busy_after(attempt: int, plan: list[str]) -> AiBusy:
         return AiBusy()
     switching = plan[nxt] != plan[attempt]
     pause = SWITCH_PAUSE if switching else RETRY_PAUSES[min(nxt % ATTEMPTS_PER_MODEL, len(RETRY_PAUSES)) - 1]
-    return AiBusy(next_attempt=nxt, retry_after=pause, next_is_backup=plan[nxt] != plan[0])
+    return AiBusy(
+        next_attempt=nxt, retry_after=pause, next_is_backup=plan[nxt] != plan[0],
+        next_provider="mistral" if plan[nxt].startswith(BACKUP_PREFIX) else "gemini",
+    )
 
 
 def _call_once(client: Any, model: str, contents: list, config: Any) -> Any:
@@ -303,16 +330,28 @@ def _call_once(client: Any, model: str, contents: list, config: Any) -> Any:
         raise _Busy() from err
 
 
-def _request(client: Any, model: str, effort: str, parts: list, fallback: str | None = None, attempt: int = 0) -> dict:
+def _request(
+    client: Any, model: str, effort: str, parts: list, fallback: str | None = None, attempt: int = 0,
+    backup: str | None = None,
+) -> dict:
     """One try of a structured-output answer. `parts` holds text (str) and JPEG images (bytes),
     in order. `attempt` picks the model from `attempt_plan()`. Returns the parsed JSON; raises
     AiBusy when this try was busy (with the next try to ask for) and ImportError_ otherwise."""
     from google.genai import types
 
-    plan = attempt_plan(model, fallback)
+    plan = attempt_plan(model, fallback, backup)
     if attempt >= len(plan):
         raise AiBusy()
     current = plan[attempt]
+    if current.startswith(BACKUP_PREFIX):
+        try:
+            data = backup_request(current[len(BACKUP_PREFIX):], SYSTEM_PROMPT, DRAFT_SCHEMA, parts, MAX_TOKENS)
+        except BackupBusy:
+            raise _busy_after(attempt, plan)
+        except BackupFailed:
+            raise ImportError_(AI_FAILED)
+        log.info("AI import: answered by the backup provider %s", current)
+        return data
     contents = [
         types.Part.from_bytes(data=p, mime_type="image/jpeg") if isinstance(p, bytes) else types.Part.from_text(text=p)
         for p in parts
@@ -457,17 +496,19 @@ def to_draft(data: dict, source: dict, no_recipe_message: str) -> dict:
 def draft_from_text(
     source_text: str, source: dict, language: str = "en", client_bundle: tuple | None = None,
     model: str | None = None, effort: str | None = None, fallback: str | None = None, attempt: int = 0,
+    backup: str | None = None,
 ) -> dict:
     """A video's text (title, description, transcript or caption) -> recipe draft."""
     client, model, effort = client_bundle or _client(model, effort)
     text = source_text.strip()[:MAX_SOURCE_CHARS]
     parts: list = [f"{_language_line(language)}\n\n<source>\n{text}\n</source>"]
-    return to_draft(_request(client, model, effort, parts, fallback, attempt), source, NO_RECIPE_VIDEO)
+    return to_draft(_request(client, model, effort, parts, fallback, attempt, backup), source, NO_RECIPE_VIDEO)
 
 
 def draft_from_images(
     images: list[bytes], language: str = "en", client_bundle: tuple | None = None,
     model: str | None = None, effort: str | None = None, fallback: str | None = None, attempt: int = 0,
+    backup: str | None = None,
 ) -> dict:
     """JPEG photos of one recipe, in the order the user added them (a recipe can run over
     several pages) -> one combined recipe draft."""
@@ -478,4 +519,4 @@ def draft_from_images(
         if len(images) > 1 else "This photo shows one recipe."
     ) + f" {_language_line(language)}")
     source = {"title": "", "adaptation": "Rewritten from a photo"}
-    return to_draft(_request(client, model, effort, parts, fallback, attempt), source, NO_RECIPE_PHOTO)
+    return to_draft(_request(client, model, effort, parts, fallback, attempt, backup), source, NO_RECIPE_PHOTO)

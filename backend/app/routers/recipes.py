@@ -14,6 +14,7 @@ from ..ai_draft import (
     DAILY_LIMIT_REACHED,
     NOT_CONFIGURED,
     AiBusy,
+    backup_model_for,
     AiNotConfigured,
     DailyLimitReached,
     ai_configured,
@@ -108,6 +109,7 @@ def _busy_response(err: AiBusy) -> JSONResponse:
         "nextAttempt": err.next_attempt,
         "retryAfter": err.retry_after,
         "nextIsBackup": err.next_is_backup,
+        "nextProvider": err.next_provider,
     })
 
 
@@ -143,7 +145,7 @@ async def import_url(
         use_attempt_quota(current_user.id, conf["dailyLimit"])
         draft = await run_in_threadpool(
             draft_from_text, text, source, current_user.language or "en", None,
-            conf["videoModel"], conf["effort"], conf["fallbackModel"], attempt,
+            conf["videoModel"], conf["effort"], conf["fallbackModel"], attempt, backup_model_for(conf),
         )
         use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
         return draft
@@ -181,7 +183,7 @@ async def import_photo(
         use_attempt_quota(current_user.id, conf["dailyLimit"])
         draft = await run_in_threadpool(
             draft_from_images, images, current_user.language or "en", None,
-            conf["photoModel"], conf["effort"], conf["fallbackModel"], attempt,
+            conf["photoModel"], conf["effort"], conf["fallbackModel"], attempt, backup_model_for(conf),
         )
         use_daily_quota(current_user.id, conf["dailyLimit"])  # only a finished draft counts
         return draft

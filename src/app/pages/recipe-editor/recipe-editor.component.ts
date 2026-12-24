@@ -410,7 +410,7 @@ export class RecipeEditorComponent implements OnInit {
     this.runImport(attempt => this.recipes.importFromPhotos(files, attempt), 'err.photoImportFailed', () => this.clearPhotoPages());
   }
 
-  /** "Gemini is busy, trying again" line shown while a video or photo import retries. */
+  /** "Gemini is busy, trying again" (or "trying the backup AI") line shown while a video or photo import retries. */
   readonly importStatus = signal('');
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly stopRetries = inject(DestroyRef).onDestroy(() => {
@@ -431,10 +431,11 @@ export class RecipeEditorComponent implements OnInit {
         this.toast.show(this.t('edit.imported'));
       },
       error: err => {
-        const busy = err?.status === 503 ? (err.error as { nextAttempt?: number | null; retryAfter?: number; nextIsBackup?: boolean } | null) : null;
+        const busy = err?.status === 503 ? (err.error as { nextAttempt?: number | null; retryAfter?: number; nextIsBackup?: boolean; nextProvider?: string } | null) : null;
         const next = busy?.nextAttempt;
         if (typeof next === 'number') {
-          this.importStatus.set(this.t(busy?.nextIsBackup ? 'edit.retryBackup' : 'edit.retrying', { n: next + 1 }));
+          const key = busy?.nextProvider === 'mistral' ? 'edit.retryOtherAi' : busy?.nextIsBackup ? 'edit.retryBackup' : 'edit.retrying';
+          this.importStatus.set(this.t(key, { n: next + 1 }));
           const waitMs = Math.min(10, Math.max(0, Number(busy?.retryAfter) || 0)) * 1000;
           this.retryTimer = setTimeout(() => this.runImport(call, failKey, onDone, next), waitMs);
           return;

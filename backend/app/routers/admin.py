@@ -6,6 +6,7 @@ itself stays in backend/.env: it is never returned or editable here."""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ..ai_backup import BACKUP_MODEL_IDS, BACKUP_MODEL_OPTIONS, backup_configured
 from ..ai_draft import MODEL_IDS, MODEL_OPTIONS, SETTINGS_KEY, ai_configured, defaults, effective_settings
 from ..database import get_db
 from ..models import AppSettingRow, UserRow
@@ -21,6 +22,8 @@ def ai_settings_out(row: AppSettingRow | None) -> dict:
         "defaults": defaults(),
         "modelOptions": MODEL_OPTIONS,
         "keyConfigured": ai_configured(),
+        "backupModelOptions": BACKUP_MODEL_OPTIONS,
+        "backupKeyConfigured": backup_configured(),
     }
 
 
@@ -32,6 +35,8 @@ def get_ai_settings(db: Session = Depends(get_db), admin: UserRow = Depends(requ
 @router.put("/ai-settings")
 def update_ai_settings(body: AiSettingsIn, db: Session = Depends(get_db), admin: UserRow = Depends(require_admin)):
     if body.videoModel not in MODEL_IDS or body.photoModel not in MODEL_IDS or body.fallbackModel not in MODEL_IDS | {"", None}:
+        raise HTTPException(status_code=422, detail="Unknown model")
+    if body.backupModel not in BACKUP_MODEL_IDS | {"", None}:
         raise HTTPException(status_code=422, detail="Unknown model")
     value = body.model_dump(exclude_none=True)
     row = db.get(AppSettingRow, SETTINGS_KEY)
