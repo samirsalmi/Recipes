@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, OnInit, computed, effect, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, effect, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
@@ -60,6 +60,35 @@ export interface AisleRow {
             <app-icon name="link" [size]="18" /> {{ importing() ? t('edit.importing') : t('edit.import') }}
           </button>
         </form>
+        <p class="mt-1 text-sm text-muted">{{ t('edit.importHint') }}</p>
+
+        <div class="mt-4" data-qa="photo-import">
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="btn-secondary cursor-pointer" [class.opacity-60]="importing()">
+              <app-icon name="camera" [size]="18" /> {{ photoPages().length ? t('edit.photoAddPage') : t('edit.photoImport') }}
+              <input type="file" accept="image/*" multiple class="sr-only" (change)="addPhotoPages($event)" [disabled]="importing()" data-qa="photo-import-input" />
+            </label>
+            @if (photoPages().length) {
+              <button type="button" class="btn-primary" (click)="importPhotos()" [disabled]="importing()">
+                <app-icon name="sparkle" [size]="18" /> {{ importing() ? t('edit.importing') : t('edit.photoMake') }}
+              </button>
+            }
+          </div>
+          <p class="mt-1 text-sm text-muted">{{ t('edit.photoHint') }}</p>
+          @if (photoPages().length) {
+            <ol class="mt-3 flex flex-wrap gap-3" [attr.aria-label]="t('edit.photoPages')">
+              @for (p of photoPages(); track p.url; let i = $index) {
+                <li class="flex flex-col items-center gap-1">
+                  <img [src]="p.url" [alt]="t('edit.photoPage', { n: i + 1 })" class="h-24 w-[72px] rounded-xl border border-hairline object-cover" />
+                  <span class="flex items-center text-xs text-muted">
+                    {{ t('edit.photoPage', { n: i + 1 }) }}
+                    <button type="button" class="btn-icon" (click)="removePhotoPage(i)" [disabled]="importing()" [attr.aria-label]="t('edit.photoRemove', { n: i + 1 })"><app-icon name="x" [size]="16" /></button>
+                  </span>
+                </li>
+              }
+            </ol>
+          }
+        </div>
       }
 
       @if (draftAvailable()) {
@@ -334,6 +363,50 @@ export class RecipeEditorComponent implements OnInit {
     });
   }
 
+  /** Photos of one recipe, kept in the order they were added (a recipe can run over pages). */
+  readonly photoPages = signal<{ file: File; url: string }[]>([]);
+  private readonly releasePhotoUrls = inject(DestroyRef).onDestroy(() => this.clearPhotoPages());
+
+  addPhotoPages(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []).filter(f => f.type.startsWith('image/'));
+    input.value = ''; // picking the same file again still fires (change)
+    if (!files.length) return;
+    const room = MAX_PHOTO_PAGES - this.photoPages().length;
+    if (files.length > room) this.toast.show(this.t('edit.photoTooMany', { max: MAX_PHOTO_PAGES }), 'error');
+    const added = files.slice(0, Math.max(0, room)).map(file => ({ file, url: URL.createObjectURL(file) }));
+    this.photoPages.update(pages => [...pages, ...added]);
+  }
+
+  removePhotoPage(index: number): void {
+    const page = this.photoPages()[index];
+    if (page) URL.revokeObjectURL(page.url);
+    this.photoPages.update(pages => pages.filter((_, i) => i !== index));
+  }
+
+  importPhotos(): void {
+    const pages = this.photoPages();
+    if (!pages.length || this.importing()) return;
+    this.importing.set(true);
+    this.recipes.importFromPhotos(pages.map(p => p.file)).subscribe({
+      next: draft => {
+        this.importing.set(false);
+        this.clearPhotoPages();
+        this.applyDraft(draft);
+        this.toast.show(this.t('edit.imported'));
+      },
+      error: err => {
+        this.importing.set(false);
+        this.toast.show(this.i18n.apiError(err, 'err.photoImportFailed'), 'error');
+      },
+    });
+  }
+
+  private clearPhotoPages(): void {
+    for (const p of this.photoPages()) URL.revokeObjectURL(p.url);
+    this.photoPages.set([]);
+  }
+
   importUrl(): void {
     const url = this.importLink.trim();
     if (!url) return;
@@ -491,6 +564,8 @@ export class RecipeEditorComponent implements OnInit {
 }
 
 const DRAFT_KEY = 'mise_recipe_draft';
+/** Client-side cap on pages per photo import; the server enforces the admin's own limit. */
+const MAX_PHOTO_PAGES = 10;
 
 interface EditorDraft {
   name?: string;

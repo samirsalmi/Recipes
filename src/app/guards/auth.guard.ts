@@ -28,3 +28,18 @@ export const guestGuard: CanActivateFn = () => {
     map(() => authService.isAuthenticated() ? router.createUrlTree(['/']) : true)
   );
 };
+
+/** /admin: admins only; anyone else goes home (guests to /login first). */
+export const adminGuard: CanActivateFn = (_route, state) => {
+  const authService = inject(AuthService);
+  const router = inject(Router);
+
+  return toObservable(authService.initialized).pipe(
+    filter(initialized => initialized),
+    take(1),
+    map(() => {
+      if (!authService.isAuthenticated()) return router.createUrlTree(['/login'], { queryParams: { returnUrl: state.url } });
+      return authService.isAdmin() ? true : router.createUrlTree(['/']);
+    })
+  );
+};

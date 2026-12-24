@@ -3,6 +3,8 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, catchError, map, of } from 'rxjs';
 import {
   ActivityPage,
+  AiImportSettings,
+  AiSettingsResponse,
   Aisle,
   IngredientAisleSaved,
   IngredientCheck,
@@ -118,6 +120,22 @@ export class StorageService {
 
   importRecipeFromUrl(url: string): Observable<RecipeDraft> {
     return this.http.post<RecipeDraft>(`${API}/recipes/import-url`, { url });
+  }
+
+  /** Photos of one recipe, in page order -> one draft (POST /recipes/import-photo). */
+  importRecipeFromPhotos(files: File[]): Observable<RecipeDraft> {
+    const form = new FormData();
+    for (const file of files) form.append('files', file, file.name);
+    return this.http.post<RecipeDraft>(`${API}/recipes/import-photo`, form);
+  }
+
+  /** Admin only: video/photo import settings. */
+  getAiSettings(): Observable<AiSettingsResponse> {
+    return this.http.get<AiSettingsResponse>(`${API}/admin/ai-settings`);
+  }
+
+  updateAiSettings(settings: AiImportSettings): Observable<AiSettingsResponse> {
+    return this.http.put<AiSettingsResponse>(`${API}/admin/ai-settings`, settings);
   }
 
   /** Which typed ingredient names the dictionary does not know (any of English/French/Arabic).

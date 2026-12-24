@@ -13,7 +13,7 @@ Reading files to find out where things are is the most expensive way to work in 
 |---|---|---|
 | Frontend (Angular) | [frontend.md](frontend.md) | complete, covers everything under src/ |
 | Backend (FastAPI) | [backend.md](backend.md) | complete, covers everything under backend/ |
-| Database (PostgreSQL) | [database.md](database.md) | complete, covers all thirteen tables |
+| Database (PostgreSQL) | [database.md](database.md) | complete, covers all fourteen tables |
 
 Read only the area file your task touches. Each starts with a "Start here by task" table that usually names the exact file and function.
 

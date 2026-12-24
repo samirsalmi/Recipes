@@ -4,7 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from .routers import auth, favorites, groceries, household, images, plan, recipes, storage
+from .routers import admin, auth, favorites, groceries, household, images, plan, recipes, storage
 
 app = FastAPI(title="Mise API")
 
@@ -24,6 +24,7 @@ app.include_router(household.router)
 app.include_router(plan.router)
 app.include_router(favorites.router)
 app.include_router(groceries.router)
+app.include_router(admin.router)
 
 
 @app.get("/health")

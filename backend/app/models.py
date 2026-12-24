@@ -280,3 +280,17 @@ class HouseholdActivityRow(Base):
     payload: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict, server_default=text("'{}'"))
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, server_default=func.now())
 
+
+
+class AppSettingRow(Base):
+    """App-wide settings an admin changes in the app (key -> JSON value), e.g. "ai_models":
+    which Claude model the video and photo imports use (app/ai_draft.py)."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict, server_default=text("'{}'"))
+    updated_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow, server_default=func.now())

@@ -206,6 +206,9 @@ export function timeAgo(iso: string, now = Date.now()): string {
           <p class="text-sm text-muted">{{ t('hh.signedInAs', { name: auth.currentUser()?.name ?? '', username: auth.currentUser()?.username ?? '' }) }}</p>
           <div class="flex flex-wrap gap-2">
             <a routerLink="/credits" class="btn-ghost -ms-3">{{ t('hh.credits') }}</a>
+            @if (auth.isAdmin()) {
+              <a routerLink="/admin" class="btn-ghost" data-qa="admin-link">{{ t('hh.admin') }}</a>
+            }
             @if (h.members.length > 1) {
               <button type="button" class="btn-secondary" (click)="leave()">{{ t('hh.leave') }}</button>
             }

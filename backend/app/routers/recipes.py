@@ -1,7 +1,7 @@
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -9,7 +9,21 @@ from sqlalchemy.orm import Session
 from ..cache import cache_get, cache_set, invalidate_recipes
 from ..database import get_db
 from ..households import get_membership, household_aisles, log_activity
+from ..ai_draft import (
+    DAILY_LIMIT_REACHED,
+    NOT_CONFIGURED,
+    AiNotConfigured,
+    DailyLimitReached,
+    ai_configured,
+    draft_from_images,
+    draft_from_text,
+    import_settings,
+    use_daily_quota,
+)
+from ..import_photo import ALLOWED_CONTENT_TYPES as PHOTO_TYPES
+from ..import_photo import MAX_UPLOAD_BYTES, TOO_MANY, UNSUPPORTED, prepare_photo
 from ..import_url import ImportError_, fetch_html, parse_recipe_html
+from ..import_video import fetch_social, fetch_youtube, social_source_text, video_kind, youtube_source_text
 from ..ingredient_suggest import DEFAULT_LIMIT, MAX_LIMIT, exact_match, suggest_ingredients
 from ..ingredients import aisle_info, canonical_name
 from ..models import (
@@ -83,12 +97,67 @@ def list_my_recipes(
 
 
 @router.post("/import-url")
-async def import_url(body: ImportUrlIn, current_user: UserRow = Depends(get_current_user)):
-    """Fetch a page server-side (SSRF-guarded, see app/import_url.py) and return a draft from
-    its schema.org Recipe JSON-LD. Nothing is saved; the client prefills the form."""
+async def import_url(body: ImportUrlIn, db: Session = Depends(get_db), current_user: UserRow = Depends(get_current_user)):
+    """Fetch a page server-side (SSRF-guarded, see app/import_url.py) and return a draft for
+    the add-recipe form. Recipe sites: their schema.org Recipe JSON-LD. YouTube and social video
+    links (app/import_video.py): the video's text, turned into a draft by app/ai_draft.py.
+    Nothing is saved; the client prefills the form."""
+    url = body.url.strip()
     try:
-        final_url, html = await run_in_threadpool(fetch_html, body.url.strip())
-        return parse_recipe_html(html, final_url)
+        kind = video_kind(url)
+        if kind is None:
+            final_url, html = await run_in_threadpool(fetch_html, url)
+            return parse_recipe_html(html, final_url)
+        if not ai_configured():
+            raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+        if kind == "youtube":
+            info = await run_in_threadpool(fetch_youtube, url)
+            text = youtube_source_text(info)
+            source = {"title": info["author"] or "YouTube", "author": info["author"], "url": info["url"], "adaptation": "Rewritten from a video"}
+        else:
+            info = await run_in_threadpool(fetch_social, url)
+            text = social_source_text(info)
+            source = {"title": info["site"], "author": info["author"], "url": info["url"], "adaptation": "Rewritten from a video caption"}
+        conf = import_settings(db)
+        use_daily_quota(current_user.id, conf["dailyLimit"])
+        return await run_in_threadpool(
+            draft_from_text, text, source, current_user.language or "en", None, conf["videoModel"], conf["effort"]
+        )
+    except AiNotConfigured:
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+    except DailyLimitReached:
+        raise HTTPException(status_code=429, detail=DAILY_LIMIT_REACHED)
+    except ImportError_ as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/import-photo")
+async def import_photo(
+    files: list[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+    current_user: UserRow = Depends(get_current_user),
+):
+    """Photos of one recipe, in page order (up to the admin's maxPhotos, default 5) -> one draft
+    for the add-recipe form, read by a vision model (app/ai_draft.py). Nothing is saved or stored."""
+    if not ai_configured():
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+    conf = import_settings(db)
+    if len(files) > conf["maxPhotos"]:
+        raise HTTPException(status_code=422, detail=TOO_MANY)
+    try:
+        images = []
+        for upload in files:
+            if upload.content_type not in PHOTO_TYPES:
+                raise HTTPException(status_code=400, detail=UNSUPPORTED)
+            images.append(await run_in_threadpool(prepare_photo, await upload.read(MAX_UPLOAD_BYTES + 1)))
+        use_daily_quota(current_user.id, conf["dailyLimit"])
+        return await run_in_threadpool(
+            draft_from_images, images, current_user.language or "en", None, conf["photoModel"], conf["effort"]
+        )
+    except AiNotConfigured:
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
+    except DailyLimitReached:
+        raise HTTPException(status_code=429, detail=DAILY_LIMIT_REACHED)
     except ImportError_ as err:
         raise HTTPException(status_code=422, detail=str(err))
 

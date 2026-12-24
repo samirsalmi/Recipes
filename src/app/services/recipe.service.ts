@@ -208,6 +208,10 @@ export class RecipeService {
     return this.storage.importRecipeFromUrl(url);
   }
 
+  importFromPhotos(files: File[]): Observable<RecipeDraft> {
+    return this.storage.importRecipeFromPhotos(files);
+  }
+
   private mergeRecipe(recipe: Recipe): void {
     // Twists never appear in discovery; private ones stay reachable by id only.
     this.recipesSignal.update(list => {
