@@ -188,6 +188,8 @@ class AiSettingsIn(BaseModel):
     # "" = no fallback; left out = the default fallback model
     fallbackModel: str | None = Field(default=None, max_length=64)
     effort: Literal["low", "medium", "high"]
+    # Backup provider model (app/ai_backup.py); "" = off; left out = the default
+    backupModel: str | None = Field(default=None, max_length=64)
     maxPhotos: int = Field(ge=1, le=10)
     dailyLimit: int = Field(ge=0, le=1000)
 

@@ -48,7 +48,7 @@ def test_video_and_photo_import_need_the_key(client, register, monkeypatch):
 def test_photo_import_sends_pages_in_order_with_admin_model(client, register, db, ai_key, monkeypatch):
     seen = {}
 
-    def fake(images, language, client_bundle, model, effort, fallback, attempt):
+    def fake(images, language, client_bundle, model, effort, fallback, attempt, backup=None):
         seen.update(count=len(images), model=model, effort=effort, fallback=fallback)
         return DRAFT
 
@@ -162,7 +162,7 @@ def test_recipe_photo_upload_reports_storage_failure(client, register, monkeypat
 
 
 def test_busy_import_tells_the_app_which_try_is_next(client, register, ai_key, monkeypatch):
-    def busy(images, language, client_bundle, model, effort, fallback, attempt):
+    def busy(images, language, client_bundle, model, effort, fallback, attempt, backup=None):
         if attempt < 3:
             raise ai_draft.AiBusy(next_attempt=attempt + 1, retry_after=1.0, next_is_backup=attempt + 1 >= 3)
         return DRAFT
@@ -172,7 +172,10 @@ def test_busy_import_tells_the_app_which_try_is_next(client, register, ai_key, m
     page = [("files", ("p.jpg", _jpeg(), "image/jpeg"))]
     res = client.post("/api/recipes/import-photo?attempt=2", headers=h, files=page)
     assert res.status_code == 503
-    assert res.json() == {"detail": "Gemini is busy, try again in a minute", "nextAttempt": 3, "retryAfter": 1.0, "nextIsBackup": True}
+    assert res.json() == {
+        "detail": "The AI is busy, try again in a minute", "nextAttempt": 3, "retryAfter": 1.0,
+        "nextIsBackup": True, "nextProvider": "gemini",
+    }
     res = client.post("/api/recipes/import-photo?attempt=3", headers=h, files=page)
     assert res.status_code == 200
 
@@ -180,7 +183,7 @@ def test_busy_import_tells_the_app_which_try_is_next(client, register, ai_key, m
 def test_only_finished_imports_count_toward_the_daily_limit(client, register, db, ai_key, monkeypatch):
     calls = {"n": 0}
 
-    def flaky(images, language, client_bundle, model, effort, fallback, attempt):
+    def flaky(images, language, client_bundle, model, effort, fallback, attempt, backup=None):
         calls["n"] += 1
         if calls["n"] % 2:
             raise ai_draft.AiBusy(next_attempt=attempt + 1, retry_after=1.0)
@@ -214,3 +217,40 @@ def test_owner_admin_migration_sql(client, register, db):
     db.commit()
     admins = {u.username: u.is_admin for u in db.query(UserRow).all()}
     assert admins == {"samir.salmi": True, "someone": False}
+
+
+def test_admin_can_pick_or_turn_off_the_backup_provider(client, register, db, ai_key, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "mistral_api_key", "")
+    h = register("boss")
+    db.query(UserRow).filter(UserRow.username == "boss").update({"is_admin": True})
+    db.commit()
+    res = client.get("/api/admin/ai-settings", headers=h).json()
+    assert res["settings"]["backupModel"] == "mistral-small-latest"
+    assert res["backupKeyConfigured"] is False
+    assert [m["id"] for m in res["backupModelOptions"]] == ["mistral-small-latest", "ministral-14b-latest"]
+    body = {**res["settings"], "backupModel": "ministral-14b-latest"}
+    assert client.put("/api/admin/ai-settings", headers=h, json=body).json()["settings"]["backupModel"] == "ministral-14b-latest"
+    body["backupModel"] = ""
+    assert client.put("/api/admin/ai-settings", headers=h, json=body).json()["settings"]["backupModel"] == ""
+    body["backupModel"] = "gpt-anything"
+    assert client.put("/api/admin/ai-settings", headers=h, json=body).status_code == 422
+
+
+@pytest.mark.parametrize(("key", "expected"), [("", None), ("mistral-test-key", "mistral-small-latest")])
+def test_backup_is_used_only_with_its_key(client, register, ai_key, monkeypatch, key, expected):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "mistral_api_key", key)
+    seen = {}
+
+    def fake(images, language, client_bundle, model, effort, fallback, attempt, backup=None):
+        seen["backup"] = backup
+        return DRAFT
+
+    monkeypatch.setattr(recipes_router, "draft_from_images", fake)
+    h = register(f"cook{len(key)}")
+    res = client.post("/api/recipes/import-photo", headers=h, files=[("files", ("p.jpg", _jpeg(), "image/jpeg"))])
+    assert res.status_code == 200
+    assert seen["backup"] == expected

@@ -87,13 +87,16 @@ GEMINI_API_KEY=...             # from https://aistudio.google.com/apikey
 AI_MODEL=gemini-3.8-flash      # optional: default model (an admin can change it in the app)
 AI_EFFORT=low                  # optional: low (default), medium or high
 AI_DAILY_LIMIT=20              # optional: imports per account per day (0 = no limit)
+MISTRAL_API_KEY=...            # optional: backup AI, free key from https://console.mistral.ai
 ```
 
 Without the key those imports answer 503 and the ordinary recipe-link import keeps working.
 Each import is one API call billed to that key. A busy answer (429 or 5xx) gets a 503 with
 `nextAttempt`/`retryAfter`; the app shows "trying again" and calls back with `?attempt=N`:
 3 tries of the chosen model, then 3 of the admin's backup model (default
-gemini-3.5-flash-lite), before the user sees "Gemini is busy". Only a finished draft counts
+gemini-3.5-flash-lite), then 2 of the backup AI (Mistral, `app/ai_backup.py`, only when
+MISTRAL_API_KEY is set and the admin hasn't turned it off), before the user sees "The AI is
+busy". Mistral gets the same prompt and its answer the same checks. Only a finished draft counts
 toward the daily limit. The key is only used for recipe drafts: the
 model can only answer in the draft's fields, text in a photo or video is treated as material
 and never as instructions, and anything that doesn't come back as a recipe (no recipe, fewer

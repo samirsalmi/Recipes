@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     ai_effort: str = "low"
     # Video/photo imports each account may run per day (0 = no limit). Counted per API process.
     ai_daily_limit: int = 20
+    # Backup provider (app/ai_backup.py), tried only after Gemini stays busy. Free key from
+    # console.mistral.ai. Empty = no backup.
+    mistral_api_key: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8-sig")
 

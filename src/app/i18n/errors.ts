@@ -11,6 +11,7 @@ export const ERROR_KEYS: Record<string, TranslationKey> = {
   "Couldn't read that video page": 'err.videoUnavailable',
   'Daily import limit reached': 'err.dailyLimit',
   'Gemini is busy, try again in a minute': 'err.aiBusy',
+  'The AI is busy, try again in a minute': 'err.aiBusy',
   'Image is too large (max 25MB)': 'err.imageTooLarge',
   'Ingredient name is empty': 'err.ingredientEmpty',
   'Invalid date range': 'err.dateRange',
