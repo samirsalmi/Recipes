@@ -122,7 +122,8 @@ async def import_url(body: ImportUrlIn, db: Session = Depends(get_db), current_u
         conf = import_settings(db)
         use_daily_quota(current_user.id, conf["dailyLimit"])
         return await run_in_threadpool(
-            draft_from_text, text, source, current_user.language or "en", None, conf["videoModel"], conf["effort"]
+            draft_from_text, text, source, current_user.language or "en", None,
+            conf["videoModel"], conf["effort"], conf["fallbackModel"],
         )
     except AiNotConfigured:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
@@ -153,7 +154,8 @@ async def import_photo(
             images.append(await run_in_threadpool(prepare_photo, await upload.read(MAX_UPLOAD_BYTES + 1)))
         use_daily_quota(current_user.id, conf["dailyLimit"])
         return await run_in_threadpool(
-            draft_from_images, images, current_user.language or "en", None, conf["photoModel"], conf["effort"]
+            draft_from_images, images, current_user.language or "en", None,
+            conf["photoModel"], conf["effort"], conf["fallbackModel"],
         )
     except AiNotConfigured:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED)

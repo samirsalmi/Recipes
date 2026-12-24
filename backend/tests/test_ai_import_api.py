@@ -48,8 +48,8 @@ def test_video_and_photo_import_need_the_key(client, register, monkeypatch):
 def test_photo_import_sends_pages_in_order_with_admin_model(client, register, db, ai_key, monkeypatch):
     seen = {}
 
-    def fake(images, language, client_bundle, model, effort):
-        seen.update(count=len(images), model=model, effort=effort)
+    def fake(images, language, client_bundle, model, effort, fallback):
+        seen.update(count=len(images), model=model, effort=effort, fallback=fallback)
         return DRAFT
 
     monkeypatch.setattr(recipes_router, "draft_from_images", fake)
@@ -65,7 +65,7 @@ def test_photo_import_sends_pages_in_order_with_admin_model(client, register, db
     res = client.post("/api/recipes/import-photo", headers=h, files=pages)
     assert res.status_code == 200, res.text
     assert res.json()["name"] == "Shakshuka"
-    assert seen == {"count": 2, "model": "gemini-3.5-flash-lite", "effort": "medium"}
+    assert seen == {"count": 2, "model": "gemini-3.5-flash-lite", "effort": "medium", "fallback": "gemini-3.5-flash-lite"}
 
     too_many = [("files", (f"p{i}.jpg", _jpeg(), "image/jpeg")) for i in range(3)]
     res = client.post("/api/recipes/import-photo", headers=h, files=too_many)

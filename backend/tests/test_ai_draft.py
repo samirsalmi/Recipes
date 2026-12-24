@@ -12,7 +12,9 @@ httpx2 = pytest.importorskip("httpx2")
 
 from google.genai import types  # noqa: E402
 
+from app import ai_draft  # noqa: E402
 from app.ai_draft import (  # noqa: E402
+    AI_BUSY,
     AI_FAILED,
     DRAFT_SCHEMA,
     NO_RECIPE_PHOTO,
@@ -112,11 +114,16 @@ def test_photo_draft_sends_pages_in_order_as_one_recipe():
     assert draft["source"]["url"] is None
 
 
+@pytest.fixture(autouse=True)
+def no_retry_pauses(monkeypatch):
+    monkeypatch.setattr(ai_draft, "_sleep", lambda seconds: None)
+
+
 @pytest.mark.parametrize("kwargs", [
     {"finish": "SAFETY"},
     {"finish": "MAX_TOKENS"},
-    {"status": 500},
     {"status": 403},
+    {"status": 400},
 ])
 def test_api_failures_become_a_clear_error(kwargs):
     with pytest.raises(ImportError_, match=AI_FAILED):
@@ -230,3 +237,70 @@ def test_prepare_photo_reads_phone_heic():
     pillow_heif.from_pillow(Image.new("RGB", (400, 300), (10, 120, 200))).save(buf, quality=80)
     with Image.open(io.BytesIO(prepare_photo(buf.getvalue()))) as img:
         assert img.format == "JPEG" and img.size == (400, 300)
+
+
+def _scripted_bundle(script: dict, calls: list):
+    """Gemini fake: script maps a model name to the HTTP statuses it answers in turn (200 = a
+    good draft). Every request is recorded in `calls` as the model name."""
+
+    def handler(request):
+        model = str(request.url).split("/models/")[1].split(":")[0]
+        calls.append(model)
+        statuses = script[model]
+        status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+        if status != 200:
+            return httpx2.Response(status, json={"error": {"code": status, "message": "The model is overloaded.", "status": "UNAVAILABLE"}})
+        return httpx2.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": json.dumps(MODEL_OUTPUT)}]}, "finishReason": "STOP"}],
+        })
+
+    client = genai.Client(
+        api_key="test-key",
+        http_options=types.HttpOptions(
+            httpx_client=httpx2.Client(transport=httpx2.MockTransport(handler)),
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
+    return client, "main-model", "low"
+
+
+def test_busy_model_is_retried_then_succeeds():
+    calls: list = []
+    draft = draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": [503, 503, 200]}, calls), fallback="lite-model")
+    assert draft["name"] == "Shakshuka"
+    assert calls == ["main-model"] * 3
+
+
+def test_falls_back_when_the_main_model_stays_busy():
+    calls: list = []
+    script = {"main-model": [503], "lite-model": [429, 200]}
+    draft = draft_from_text("text", {}, "en", client_bundle=_scripted_bundle(script, calls), fallback="lite-model")
+    assert draft["name"] == "Shakshuka"
+    assert calls == ["main-model"] * 3 + ["lite-model"] * 2
+
+
+def test_busy_everywhere_gives_the_busy_message():
+    calls: list = []
+    with pytest.raises(ImportError_, match=AI_BUSY):
+        draft_from_images([b"page"], "en", client_bundle=_scripted_bundle({"main-model": [500], "lite-model": [503]}, calls), fallback="lite-model")
+    assert calls == ["main-model"] * 3 + ["lite-model"] * 3
+
+
+def test_no_fallback_when_none_is_set():
+    calls: list = []
+    with pytest.raises(ImportError_, match=AI_BUSY):
+        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": [503]}, calls), fallback="")
+    assert calls == ["main-model"] * 3
+
+
+def test_a_refused_request_is_not_retried():
+    calls: list = []
+    with pytest.raises(ImportError_, match=AI_FAILED):
+        draft_from_text("text", {}, "en", client_bundle=_scripted_bundle({"main-model": [403]}, calls), fallback="lite-model")
+    assert calls == ["main-model"]
+
+
+def test_fallback_setting_defaults_and_checks():
+    assert defaults()["fallbackModel"] == "gemini-3.5-flash-lite"
+    assert effective_settings({"fallbackModel": ""})["fallbackModel"] == ""
+    assert effective_settings({"fallbackModel": "gpt-x"})["fallbackModel"] == "gemini-3.5-flash-lite"

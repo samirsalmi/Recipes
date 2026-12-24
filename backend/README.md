@@ -90,7 +90,9 @@ AI_DAILY_LIMIT=20              # optional: imports per account per day (0 = no l
 ```
 
 Without the key those imports answer 503 and the ordinary recipe-link import keeps working.
-Each import is one API call billed to that key. The key is only used for recipe drafts: the
+Each import is one API call billed to that key (a busy answer, 429 or 5xx, is retried twice
+with short pauses, then the admin's backup model, default gemini-3.5-flash-lite, gets the
+same tries before the user sees "Gemini is busy"). The key is only used for recipe drafts: the
 model can only answer in the draft's fields, text in a photo or video is treated as material
 and never as instructions, and anything that doesn't come back as a recipe (no recipe, fewer
 than two ingredients, no steps) is rejected with "No recipe found". Imports need a signed-in

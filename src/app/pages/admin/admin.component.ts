@@ -40,6 +40,14 @@ import { StorageService, ToastService } from '../../services';
             </select>
           </div>
           <div>
+            <label class="label" for="a-fallback">{{ t('admin.fallbackModel') }}</label>
+            <select id="a-fallback" name="fallbackModel" class="select" [(ngModel)]="f.fallbackModel">
+              <option value="">{{ t('admin.fallbackNone') }}</option>
+              @for (m of options(); track m.id) { <option [value]="m.id">{{ optionLabel(m) }}</option> }
+            </select>
+            <p class="mt-1 text-sm text-muted">{{ t('admin.fallbackHint') }}</p>
+          </div>
+          <div>
             <label class="label" for="a-effort">{{ t('admin.effort') }}</label>
             <select id="a-effort" name="effort" class="select" [(ngModel)]="f.effort">
               @for (e of efforts; track e) { <option [value]="e">{{ t(effortKeys[e]) }}</option> }

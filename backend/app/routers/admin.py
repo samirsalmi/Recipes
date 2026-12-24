@@ -31,9 +31,9 @@ def get_ai_settings(db: Session = Depends(get_db), admin: UserRow = Depends(requ
 
 @router.put("/ai-settings")
 def update_ai_settings(body: AiSettingsIn, db: Session = Depends(get_db), admin: UserRow = Depends(require_admin)):
-    if body.videoModel not in MODEL_IDS or body.photoModel not in MODEL_IDS:
+    if body.videoModel not in MODEL_IDS or body.photoModel not in MODEL_IDS or body.fallbackModel not in MODEL_IDS | {"", None}:
         raise HTTPException(status_code=422, detail="Unknown model")
-    value = body.model_dump()
+    value = body.model_dump(exclude_none=True)
     row = db.get(AppSettingRow, SETTINGS_KEY)
     if row is None:
         row = AppSettingRow(key=SETTINGS_KEY, value=value, updated_by=admin.id)
